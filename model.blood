@@ -1,7 +1,7 @@
 namespace nimbus
 
 pub const APP_NAME: str = "Nimbus"
-pub const APP_VERSION: str = "0.1.0"
+pub const APP_VERSION: str = "0.2.0"
 pub const DB_FILENAME: str = "nimbus.db"
 pub const VAULT_DIR: str = "nimbus_vault"
 pub const TD_DB_DIR: str = "nimbus_tdlib/db"
@@ -11,6 +11,9 @@ pub const KEYCHAIN_SERVICE: str = "dev.nimbus.cloud"
 pub const OAUTH_PORT: u16 = 47891
 pub const OAUTH_LOCAL_CONFIG: str = "oauth.local.json"
 pub const BRAND_LOGO_PATH: str = "assets/logo.png"
+pub const OWL_ART_PATH: str = "assets/art/owl_post.png"
+pub const VAULT_ART_PATH: str = "assets/art/gringotts_vault.png"
+pub const BANNER_ART_PATH: str = "assets/art/hogwarts_banner.png"
 pub const MAX_TEXT_PREVIEW: u64 = 12_288
 
 @derive(std.Json, Eq)
@@ -169,6 +172,9 @@ pub struct State {
     pub modal_input: str = ""
     pub toast: Option<ToastMsg> = .None
     pub logo_image_id: ui.ImageId = ui.ImageId.none()
+    pub owl_image_id: ui.ImageId = ui.ImageId.none()
+    pub vault_image_id: ui.ImageId = ui.ImageId.none()
+    pub banner_image_id: ui.ImageId = ui.ImageId.none()
     pub tick_seq: u64 = 0
 }
 
@@ -299,10 +305,10 @@ pub fn upload_target_provider(p: Provider) -> str {
 
 pub fn provider_display(key: str) -> str {
     match key {
-        "telegram" => "Telegram"
-        "gdrive" => "Google Drive"
-        "local" => "Local Vault"
-        _ => "All Cloud"
+        "telegram" => "Owl Post (Telegram)"
+        "gdrive" => "Gringotts (Drive)"
+        "local" => "Room of Req. (Local)"
+        _ => "Great Hall (All)"
     }
 }
 
@@ -448,23 +454,23 @@ pub fn sf_symbol_for_file(name: str) -> str {
 
 pub fn file_accent_color(name: str) -> ui.Color {
     match lower_ext(name) {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "qoi" | "tif" | "tiff" => ui.Color.from_rgb(0x38bdf8u32, 1.0)
-        "pdf" => ui.Color.from_rgb(0xf43f5eu32, 1.0)
-        "md" | "markdown" | "txt" | "log" => ui.Color.from_rgb(0xa78bfau32, 1.0)
-        "json" | "toml" | "yaml" | "yml" | "blood" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "c" | "h" | "sh" | "sql" => ui.Color.from_rgb(0x10b981u32, 1.0)
-        "mp4" | "mov" | "mkv" | "webm" => ui.Color.from_rgb(0xf97316u32, 1.0)
-        "mp3" | "wav" | "flac" | "m4a" => ui.Color.from_rgb(0xec4899u32, 1.0)
-        "zip" | "tar" | "gz" | "xz" | "7z" => ui.Color.from_rgb(0xf59e0bu32, 1.0)
-        _ => ui.Color.from_rgb(0x94a3b8u32, 1.0)
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "qoi" | "tif" | "tiff" => ui.Color.from_rgb(0x4f9dffu32, 1.0)
+        "pdf" => ui.Color.from_rgb(0xe04f5fu32, 1.0)
+        "md" | "markdown" | "txt" | "log" => ui.Color.from_rgb(0xe5b95cu32, 1.0)
+        "json" | "toml" | "yaml" | "yml" | "blood" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "c" | "h" | "sh" | "sql" => ui.Color.from_rgb(0x22c58bu32, 1.0)
+        "mp4" | "mov" | "mkv" | "webm" => ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        "mp3" | "wav" | "flac" | "m4a" => ui.Color.from_rgb(0xc084fcu32, 1.0)
+        "zip" | "tar" | "gz" | "xz" | "7z" => ui.Color.from_rgb(0xd4a853u32, 1.0)
+        _ => ui.Color.from_rgb(0xb8a98eu32, 1.0)
     }
 }
 
 pub fn provider_color(key: str) -> ui.Color {
     match key {
-        "telegram" => ui.Color.from_rgb(0x38bdf8u32, 1.0)
-        "gdrive" => ui.Color.from_rgb(0x10b981u32, 1.0)
-        "local" => ui.Color.from_rgb(0xf59e0bu32, 1.0)
-        _ => ui.Color.from_rgb(0x6366f1u32, 1.0)
+        "telegram" => ui.Color.from_rgb(0x4f9dffu32, 1.0)
+        "gdrive" => ui.Color.from_rgb(0x22c58bu32, 1.0)
+        "local" => ui.Color.from_rgb(0xf5b041u32, 1.0)
+        _ => ui.Color.from_rgb(0xe5b95cu32, 1.0)
     }
 }
 
@@ -615,24 +621,35 @@ pub fn resolve_app_data_dir() -> str needs { std.sys.Fs, std.sys.Env } {
     dir
 }
 
-pub fn resolve_logo_path() -> str needs { std.sys.Fs, std.sys.Process } {
-    if std.sys.Fs.exists(BRAND_LOGO_PATH) ?? false {
-        return BRAND_LOGO_PATH.clone()
+pub fn resolve_asset_path(rel_path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists(rel_path) ?? false {
+        return rel_path.clone()
     }
-    let exe = std.sys.Process.self_path() catch { _ => return BRAND_LOGO_PATH.clone() }
-    let exe_dir = std.path.parent(exe) catch { _ => return BRAND_LOGO_PATH.clone() }
+    let exe = std.sys.Process.self_path() catch { _ => return rel_path.clone() }
+    let exe_dir = std.path.parent(exe) catch { _ => return rel_path.clone() }
+    let stripped = if rel_path.starts_with("assets/") {
+        rel_path[7..].clone()
+    } else {
+        rel_path.clone()
+    }
     let candidates: Vec<str> = [
-        std.path.join(exe_dir, "../Resources/logo.png"),
-        std.path.join(exe_dir, "assets/logo.png"),
-        std.path.join(exe_dir, "logo.png"),
-        std.path.join(exe_dir, "../share/nimbus/logo.png"),
+        std.path.join(exe_dir, "../Resources/$stripped"),
+        std.path.join(exe_dir, "../Resources/$rel_path"),
+        std.path.join(exe_dir, rel_path),
+        std.path.join(exe_dir, stripped),
+        std.path.join(exe_dir, "../share/nimbus/$stripped"),
+        std.path.join(exe_dir, "../share/nimbus/$rel_path"),
     ]
     for p in candidates {
         if std.sys.Fs.exists(p) ?? false {
             return p.clone()
         }
     }
-    BRAND_LOGO_PATH.clone()
+    rel_path.clone()
+}
+
+pub fn resolve_logo_path() -> str needs { std.sys.Fs, std.sys.Process } {
+    resolve_asset_path(BRAND_LOGO_PATH)
 }
 
 pub fn load_gd_oauth_from_file(path: str) -> OAuthAppConfig needs { std.sys.Fs } {

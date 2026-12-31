@@ -1191,7 +1191,10 @@ pub fn main() -> u8 {
         let bg_gd_sec = oauth_cfg.client_secret.clone()
         let oauth_gd_id = oauth_cfg.client_id
         let oauth_gd_sec = oauth_cfg.client_secret
-        let pending_logo = load_brand_logo(resolve_logo_path())
+        let pending_logo = load_ui_rgba(resolve_asset_path(BRAND_LOGO_PATH), 96, 96)
+        let pending_owl = load_ui_rgba(resolve_asset_path(OWL_ART_PATH), 160, 160)
+        let pending_vault = load_ui_rgba(resolve_asset_path(VAULT_ART_PATH), 140, 140)
+        let pending_banner = load_ui_rgba(resolve_asset_path(BANNER_ART_PATH), 768, 160)
         let logo_uploaded = false
         let cmd_ch = std.sync.Channel.new<WorkerCmd>(64)
         let evt_ch = std.sync.Channel.new<WorkerEvent>(128)
@@ -1269,7 +1272,7 @@ pub fn main() -> u8 {
                 { cur, mut sh =>
                     sh.window_with(
                         ui.app.MAIN,
-                        "Nimbus — Cloud Studio",
+                        "Nimbus 2000 — Wizarding Cloud Vault",
                         ui.app.WindowSpec {
                             kind: .Standard {
                                 initial_size: ui.Size { w: 1320.0, h: 820.0 }
@@ -1647,15 +1650,28 @@ pub fn main() -> u8 {
                     logo_uploaded = true
                     if move pending_logo is .Some((lw, lh, px)) {
                         s.logo_image_id = upload_preview_image(mut r, px.view_of(), lw, lh)
-                        if !s.logo_image_id.is_none() {
-                            r.invalidate(ui.app.MAIN)
-                        }
                     }
                     pending_logo = .None
+                    if move pending_owl is .Some((ow, oh, opx)) {
+                        s.owl_image_id = upload_preview_image(mut r, opx.view_of(), ow, oh)
+                    }
+                    pending_owl = .None
+                    if move pending_vault is .Some((vw, vh, vpx)) {
+                        s.vault_image_id = upload_preview_image(mut r, vpx.view_of(), vw, vh)
+                    }
+                    pending_vault = .None
+                    if move pending_banner is .Some((bw, bh, bpx)) {
+                        s.banner_image_id = upload_preview_image(mut r, bpx.view_of(), bw, bh)
+                    }
+                    pending_banner = .None
+                    r.invalidate(ui.app.MAIN)
                 }
                 if pending_release_img {
                     release_preview_image(mut r, cur_img_id)
             release_preview_image(mut r, s.logo_image_id)
+            release_preview_image(mut r, s.owl_image_id)
+            release_preview_image(mut r, s.vault_image_id)
+            release_preview_image(mut r, s.banner_image_id)
                     cur_img_id = ui.ImageId.none()
                     pending_release_img = false
                 }
@@ -1667,6 +1683,9 @@ pub fn main() -> u8 {
                     let px = img.pixels.clone()
                     release_preview_image(mut r, cur_img_id)
             release_preview_image(mut r, s.logo_image_id)
+            release_preview_image(mut r, s.owl_image_id)
+            release_preview_image(mut r, s.vault_image_id)
+            release_preview_image(mut r, s.banner_image_id)
                     cur_img_id = upload_preview_image(mut r, px.view_of(), iw, ih)
                     if fid == s.selected_file_id {
                         s.preview = .Image { width: iw, height: ih, format_label: flbl, image_id: cur_img_id }
@@ -1678,6 +1697,9 @@ pub fn main() -> u8 {
 
             release_preview_image(mut r, cur_img_id)
             release_preview_image(mut r, s.logo_image_id)
+            release_preview_image(mut r, s.owl_image_id)
+            release_preview_image(mut r, s.vault_image_id)
+            release_preview_image(mut r, s.banner_image_id)
             if r.has_open_error(ui.app.MAIN) {
                 rc = 2u8
             }

@@ -33,6 +33,9 @@ mkdir -p \
 cp "$BIN" "$DEB_ROOT/usr/bin/nimbus"
 chmod 755 "$DEB_ROOT/usr/bin/nimbus"
 cp "$ROOT/assets/logo.png" "$DEB_ROOT/usr/share/nimbus/logo.png"
+if [ -d "$ROOT/assets/art" ]; then
+  cp -R "$ROOT/assets/art" "$DEB_ROOT/usr/share/nimbus/art"
+fi
 cp "$ROOT/oauth.example.json" "$DEB_ROOT/usr/share/nimbus/oauth.example.json"
 cp "$ROOT/assets/linux/nimbus-512.png" "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps/nimbus.png"
 cp "$ROOT/assets/linux/nimbus-256.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/nimbus.png"
@@ -69,6 +72,9 @@ mkdir -p "$TAR_ROOT/assets"
 cp "$BIN" "$TAR_ROOT/nimbus"
 chmod 755 "$TAR_ROOT/nimbus"
 cp "$ROOT/assets/logo.png" "$TAR_ROOT/assets/logo.png"
+if [ -d "$ROOT/assets/art" ]; then
+  cp -R "$ROOT/assets/art" "$TAR_ROOT/assets/art"
+fi
 cp "$ROOT/assets/linux/nimbus-512.png" "$TAR_ROOT/assets/nimbus-512.png"
 cp "$ROOT/oauth.example.json" "$TAR_ROOT/oauth.example.json"
 cp "$ROOT/LICENSE" "$ROOT/README.md" "$TAR_ROOT/"
@@ -81,6 +87,10 @@ PREFIX="${PREFIX:-$HOME/.local}"
 mkdir -p "$PREFIX/bin" "$PREFIX/share/nimbus" "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/512x512/apps"
 install -m 755 "$DIR/nimbus" "$PREFIX/bin/nimbus"
 install -m 644 "$DIR/assets/logo.png" "$PREFIX/share/nimbus/logo.png"
+if [ -d "$DIR/assets/art" ]; then
+  rm -rf "$PREFIX/share/nimbus/art"
+  cp -R "$DIR/assets/art" "$PREFIX/share/nimbus/art"
+fi
 install -m 644 "$DIR/oauth.example.json" "$PREFIX/share/nimbus/oauth.example.json"
 install -m 644 "$DIR/assets/nimbus-512.png" "$PREFIX/share/icons/hicolor/512x512/apps/nimbus.png"
 cat > "$PREFIX/share/applications/nimbus.desktop" <<DESK

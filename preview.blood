@@ -239,7 +239,7 @@ pub fn save_file_linux_fallback(default_name: str) -> Option<str> needs { std.sy
     .None
 }
 
-pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Fs } {
+pub fn load_ui_rgba(path: str, target_w: u32, target_h: u32) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Fs } {
     let exists = std.sys.Fs.exists(path) ?? false
     if !exists {
         return .None
@@ -250,14 +250,18 @@ pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys
     let src = image.decode(bytes.view_of(), image.Caps.default()) catch {
         _ => return .None
     }
-    let final_img = if src.w == 96 && src.h == 96 {
+    let final_img = if src.w == target_w && src.h == target_h {
         move src
     } else {
-        image.resample(src, 96, 96, .Bilinear) catch {
+        image.resample(src, target_w, target_h, .Bilinear) catch {
             _ => move src
         }
     }
     .Some((final_img.w.to_u64(), final_img.h.to_u64(), final_img.pixels))
+}
+
+pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Fs } {
+    load_ui_rgba(path, 96, 96)
 }
 
 pub fn open_in_finder(url: str) -> bool needs { std.sys.Process } {

@@ -20,7 +20,7 @@ pub struct MobileState {
     pub tab: Tab = .All
     pub dark: bool = true
     pub search: str = ""
-    pub status: str = "Ready • Android Preview"
+    pub status: str = "Ready • Nimbus 2000 Mobile Vault"
 }
 
 priv struct MobilePalette {
@@ -38,37 +38,37 @@ priv struct MobilePalette {
 priv fn palette(dark: bool) -> MobilePalette {
     if dark {
         MobilePalette {
-            bg: ui.Color.from_rgb(0x090c14u32, 1.0)
-            card: ui.Color.from_rgb(0x161d2eu32, 0.92)
-            border: ui.Color.from_rgb(0x2a3550u32, 0.85)
-            text: ui.Color.from_rgb(0xf8fafcu32, 1.0)
-            muted: ui.Color.from_rgb(0x94a3b8u32, 1.0)
-            accent: ui.Color.from_rgb(0x6366f1u32, 1.0)
-            tg: ui.Color.from_rgb(0x38bdf8u32, 1.0)
-            gd: ui.Color.from_rgb(0x10b981u32, 1.0)
-            loc: ui.Color.from_rgb(0xf59e0bu32, 1.0)
+            bg: ui.Color.from_rgb(0x0b0a12u32, 1.0)
+            card: ui.Color.from_rgb(0x1c1729u32, 0.92)
+            border: ui.Color.from_rgb(0x3a2f4du32, 0.88)
+            text: ui.Color.from_rgb(0xfaf3e0u32, 1.0)
+            muted: ui.Color.from_rgb(0xb8a98eu32, 1.0)
+            accent: ui.Color.from_rgb(0xe5b95cu32, 1.0)
+            tg: ui.Color.from_rgb(0x4f9dffu32, 1.0)
+            gd: ui.Color.from_rgb(0x22c58bu32, 1.0)
+            loc: ui.Color.from_rgb(0xf5b041u32, 1.0)
         }
     } else {
         MobilePalette {
-            bg: ui.Color.from_rgb(0xf3f6fbu32, 1.0)
-            card: ui.Color.from_rgb(0xffffffu32, 0.96)
-            border: ui.Color.from_rgb(0xd5deecu32, 0.95)
-            text: ui.Color.from_rgb(0x0f172au32, 1.0)
-            muted: ui.Color.from_rgb(0x475569u32, 1.0)
-            accent: ui.Color.from_rgb(0x4f46e5u32, 1.0)
-            tg: ui.Color.from_rgb(0x0284c7u32, 1.0)
-            gd: ui.Color.from_rgb(0x059669u32, 1.0)
-            loc: ui.Color.from_rgb(0xd97706u32, 1.0)
+            bg: ui.Color.from_rgb(0xf7f1e3u32, 1.0)
+            card: ui.Color.from_rgb(0xfcf8eeu32, 0.96)
+            border: ui.Color.from_rgb(0xd5c29bu32, 0.95)
+            text: ui.Color.from_rgb(0x231912u32, 1.0)
+            muted: ui.Color.from_rgb(0x5d4b3bu32, 1.0)
+            accent: ui.Color.from_rgb(0x8b1e2bu32, 1.0)
+            tg: ui.Color.from_rgb(0x1d4ed8u32, 1.0)
+            gd: ui.Color.from_rgb(0x0f766eu32, 1.0)
+            loc: ui.Color.from_rgb(0xb45309u32, 1.0)
         }
     }
 }
 
 priv fn tab_label(t: Tab) -> str {
     match t {
-        .All => "All Cloud"
-        .Telegram => "Telegram"
-        .GDrive => "Google Drive"
-        .Local => "Local Vault"
+        .All => "Great Hall"
+        .Telegram => "Owl Post"
+        .GDrive => "Gringotts"
+        .Local => "Room of Req."
     }
 }
 
@@ -104,7 +104,7 @@ priv fn draw_mobile(s: MobileState, mut v: ui.View<Msg>) {
     })
     let active_tab_st = v.style(ui.Style {
         bg: .Some(p.accent)
-        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+        color: .Some(if s.dark { ui.Color.from_rgb(0x161224u32, 1.0) } else { ui.Color.from_rgb(0xfaf3e0u32, 1.0) })
         radius: 12.0
         corners: .Rounded
         pad: ui.Insets.xy(10.0, 10.0)
@@ -122,52 +122,52 @@ priv fn draw_mobile(s: MobileState, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: root_st }) { mut v =>
         v.row("hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.col("brand", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text("title", "Nimbus", title_st)
-                v.text("sub", "Cloud File Manager", muted_st)
+                v.text("title", "Nimbus 2000", title_st)
+                v.text("sub", "Wizarding Cloud Vault", muted_st)
             }
-            v.button_styled("theme", if s.dark { "Light" } else { "Dark" }, idle_tab_st, .ToggleTheme)
+            v.button_styled("theme", if s.dark { "Lumos" } else { "Nox" }, idle_tab_st, .ToggleTheme)
         }
 
         v.col("hero", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
             v.text("tab_now", tab_label(s.tab), section_st)
             v.text("status", s.status, muted_st)
-            v.text("note", "Connect Google Drive or Telegram Bot in the next mobile update.", muted_st)
+            v.text("note", "Link Gringotts Drive or Owl Post in the next mobile release.", muted_st)
         }
 
         v.col("cards", ui.Box { gap: 10.0 }) { mut v =>
             v.col("gd_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
                 v.row("gd_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("gd_t", "Google Drive", section_st)
+                    v.text("gd_t", "Gringotts (Drive)", section_st)
                     v.space()
-                    v.text("gd_b", "TLS 1.3", badge_st)
+                    v.text("gd_b", "Slytherin TLS", badge_st)
                 }
-                v.text("gd_d", "Chunked resumable uploads with AWS-LC TLS.", muted_st)
+                v.text("gd_d", "Chunked resumable deposits with AWS-LC TLS 1.3.", muted_st)
             }
             v.col("tg_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
                 v.row("tg_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("tg_t", "Telegram Cloud", section_st)
+                    v.text("tg_t", "Owl Post (Telegram)", section_st)
                     v.space()
-                    v.text("tg_b", "Bot API", badge_st)
+                    v.text("tg_b", "Ravenclaw", badge_st)
                 }
                 v.text("tg_d", "Instant 18 MiB auto-chunked Bot Storage.", muted_st)
             }
             v.col("loc_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
                 v.row("loc_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("loc_t", "Local Vault", section_st)
+                    v.text("loc_t", "Room of Requirement", section_st)
                     v.space()
-                    v.text("loc_b", "SQLite", badge_st)
+                    v.text("loc_b", "Hufflepuff", badge_st)
                 }
-                v.text("loc_d", "On-device indexed VFS with fuzzy search.", muted_st)
+                v.text("loc_d", "On-device SQLite vault with Revelio fuzzy search.", muted_st)
             }
         }
 
         v.space()
 
         v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-            v.button_styled("t_all", "All", if s.tab is .All { active_tab_st } else { idle_tab_st }, .SelectTab(.All))
-            v.button_styled("t_tg", "TG", if s.tab is .Telegram { active_tab_st } else { idle_tab_st }, .SelectTab(.Telegram))
-            v.button_styled("t_gd", "Drive", if s.tab is .GDrive { active_tab_st } else { idle_tab_st }, .SelectTab(.GDrive))
-            v.button_styled("t_loc", "Vault", if s.tab is .Local { active_tab_st } else { idle_tab_st }, .SelectTab(.Local))
+            v.button_styled("t_all", "Hall", if s.tab is .All { active_tab_st } else { idle_tab_st }, .SelectTab(.All))
+            v.button_styled("t_tg", "Owls", if s.tab is .Telegram { active_tab_st } else { idle_tab_st }, .SelectTab(.Telegram))
+            v.button_styled("t_gd", "Vault", if s.tab is .GDrive { active_tab_st } else { idle_tab_st }, .SelectTab(.GDrive))
+            v.button_styled("t_loc", "Room", if s.tab is .Local { active_tab_st } else { idle_tab_st }, .SelectTab(.Local))
         }
     }
 }

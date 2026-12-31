@@ -17,6 +17,9 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "assets") | Out-Null
 
 Copy-Item $Binary (Join-Path $Stage "nimbus.exe")
 Copy-Item (Join-Path $Root "assets\logo.png") (Join-Path $Stage "assets\logo.png")
+if (Test-Path (Join-Path $Root "assets\art")) {
+  Copy-Item -Recurse (Join-Path $Root "assets\art") (Join-Path $Stage "assets\art")
+}
 Copy-Item (Join-Path $Root "assets\windows\nimbus.ico") (Join-Path $Stage "assets\nimbus.ico")
 Copy-Item (Join-Path $Root "oauth.example.json") (Join-Path $Stage "oauth.example.json")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE")

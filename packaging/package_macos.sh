@@ -18,6 +18,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/nimbus"
 chmod +x "$APP/Contents/MacOS/nimbus"
 cp "$ROOT/assets/logo.png" "$APP/Contents/Resources/logo.png"
+if [ -d "$ROOT/assets/art" ]; then
+  cp -R "$ROOT/assets/art" "$APP/Contents/Resources/art"
+fi
 cp "$ROOT/assets/macos/Nimbus.icns" "$APP/Contents/Resources/Nimbus.icns"
 cp "$ROOT/oauth.example.json" "$APP/Contents/Resources/oauth.example.json"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"

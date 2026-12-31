@@ -487,3 +487,16 @@ test "resolve_app_data_dir returns non-empty path" {
         assert !dir.is_empty()
     }
 }
+
+test "all Harry Potter artwork assets decode cleanly with expected alpha" {
+    provide { std.sys.Host } {
+        let owl = load_ui_rgba(OWL_ART_PATH, 160, 160)
+        assert owl is .Some((w, h, px)) && w == 160 && h == 160 && px[3] == 0u8 && px[((80 * 160) + 80) * 4 + 3] > 200u8
+
+        let vault = load_ui_rgba(VAULT_ART_PATH, 140, 140)
+        assert vault is .Some((w, h, px)) && w == 140 && h == 140 && px[3] == 0u8 && px[((70 * 140) + 70) * 4 + 3] > 200u8
+
+        let banner = load_ui_rgba(BANNER_ART_PATH, 768, 160)
+        assert banner is .Some((w, h, px)) && w == 768 && h == 160 && px.len() == 491_520
+    }
+}

@@ -25,49 +25,51 @@ priv struct Palette {
 
 priv fn palette(dark: bool) -> Palette {
     if dark {
+        // Hogwarts Midnight Palette
         Palette {
-            bg_top: ui.Color.from_rgb(0x090c14u32, 1.0)
-            bg_bottom: ui.Color.from_rgb(0x0f1526u32, 1.0)
-            sidebar_bg: ui.Color.from_rgb(0x101522u32, 0.72)
-            surface: ui.Color.from_rgb(0x141b2bu32, 0.86)
-            glass_fill: ui.Color.from_rgb(0x182034u32, 0.78)
-            card: ui.Color.from_rgb(0x161d2eu32, 0.84)
-            card_selected: ui.Color.from_rgb(0x1f2a46u32, 0.94)
-            border: ui.Color.from_rgb(0x2a3550u32, 0.85)
-            border_bright: ui.Color.from_rgb(0x818cf8u32, 0.9)
-            text: ui.Color.from_rgb(0xf8fafcu32, 1.0)
-            muted: ui.Color.from_rgb(0x94a3b8u32, 1.0)
-            subtle: ui.Color.from_rgb(0x64748bu32, 1.0)
-            accent: ui.Color.from_rgb(0x6366f1u32, 1.0)
-            accent_soft: ui.Color.from_rgb(0x6366f1u32, 0.20)
-            tg: ui.Color.from_rgb(0x38bdf8u32, 1.0)
-            gd: ui.Color.from_rgb(0x10b981u32, 1.0)
-            loc: ui.Color.from_rgb(0xf59e0bu32, 1.0)
-            danger: ui.Color.from_rgb(0xf43f5eu32, 1.0)
-            ok: ui.Color.from_rgb(0x22c55eu32, 1.0)
+            bg_top: ui.Color.from_rgb(0x0b0a12u32, 1.0)
+            bg_bottom: ui.Color.from_rgb(0x161224u32, 1.0)
+            sidebar_bg: ui.Color.from_rgb(0x14101du32, 0.84)
+            surface: ui.Color.from_rgb(0x1a1526u32, 0.90)
+            glass_fill: ui.Color.from_rgb(0x1f1930u32, 0.82)
+            card: ui.Color.from_rgb(0x1c1729u32, 0.88)
+            card_selected: ui.Color.from_rgb(0x2a2140u32, 0.96)
+            border: ui.Color.from_rgb(0x3a2f4du32, 0.88)
+            border_bright: ui.Color.from_rgb(0xe5b95cu32, 0.92)
+            text: ui.Color.from_rgb(0xfaf3e0u32, 1.0)
+            muted: ui.Color.from_rgb(0xb8a98eu32, 1.0)
+            subtle: ui.Color.from_rgb(0x7c6f60u32, 1.0)
+            accent: ui.Color.from_rgb(0xe5b95cu32, 1.0)
+            accent_soft: ui.Color.from_rgb(0xe5b95cu32, 0.16)
+            tg: ui.Color.from_rgb(0x4f9dffu32, 1.0)
+            gd: ui.Color.from_rgb(0x22c58bu32, 1.0)
+            loc: ui.Color.from_rgb(0xf5b041u32, 1.0)
+            danger: ui.Color.from_rgb(0xe04f5fu32, 1.0)
+            ok: ui.Color.from_rgb(0x22c58bu32, 1.0)
             dark: true
         }
     } else {
+        // Marauder's Parchment Palette (Lumos)
         Palette {
-            bg_top: ui.Color.from_rgb(0xf7f9fdu32, 1.0)
-            bg_bottom: ui.Color.from_rgb(0xe8eef8u32, 1.0)
-            sidebar_bg: ui.Color.from_rgb(0xf1f5fbu32, 0.78)
-            surface: ui.Color.from_rgb(0xffffffu32, 0.92)
-            glass_fill: ui.Color.from_rgb(0xffffffu32, 0.82)
-            card: ui.Color.from_rgb(0xffffffu32, 0.90)
-            card_selected: ui.Color.from_rgb(0xeef2ffu32, 0.98)
-            border: ui.Color.from_rgb(0xd5deecu32, 0.95)
-            border_bright: ui.Color.from_rgb(0x6366f1u32, 0.85)
-            text: ui.Color.from_rgb(0x0f172au32, 1.0)
-            muted: ui.Color.from_rgb(0x475569u32, 1.0)
-            subtle: ui.Color.from_rgb(0x64748bu32, 1.0)
-            accent: ui.Color.from_rgb(0x4f46e5u32, 1.0)
-            accent_soft: ui.Color.from_rgb(0x4f46e5u32, 0.12)
-            tg: ui.Color.from_rgb(0x0284c7u32, 1.0)
-            gd: ui.Color.from_rgb(0x059669u32, 1.0)
-            loc: ui.Color.from_rgb(0xd97706u32, 1.0)
-            danger: ui.Color.from_rgb(0xe11d48u32, 1.0)
-            ok: ui.Color.from_rgb(0x16a34au32, 1.0)
+            bg_top: ui.Color.from_rgb(0xf7f1e3u32, 1.0)
+            bg_bottom: ui.Color.from_rgb(0xede2c8u32, 1.0)
+            sidebar_bg: ui.Color.from_rgb(0xf3e9d2u32, 0.90)
+            surface: ui.Color.from_rgb(0xfcf8eeu32, 0.95)
+            glass_fill: ui.Color.from_rgb(0xfbf6e8u32, 0.90)
+            card: ui.Color.from_rgb(0xfcf8eeu32, 0.95)
+            card_selected: ui.Color.from_rgb(0xf2e4c8u32, 0.98)
+            border: ui.Color.from_rgb(0xd5c29bu32, 0.95)
+            border_bright: ui.Color.from_rgb(0x8b1e2bu32, 0.85)
+            text: ui.Color.from_rgb(0x231912u32, 1.0)
+            muted: ui.Color.from_rgb(0x5d4b3bu32, 1.0)
+            subtle: ui.Color.from_rgb(0x84715au32, 1.0)
+            accent: ui.Color.from_rgb(0x8b1e2bu32, 1.0)
+            accent_soft: ui.Color.from_rgb(0x8b1e2bu32, 0.12)
+            tg: ui.Color.from_rgb(0x1d4ed8u32, 1.0)
+            gd: ui.Color.from_rgb(0x0f766eu32, 1.0)
+            loc: ui.Color.from_rgb(0xb45309u32, 1.0)
+            danger: ui.Color.from_rgb(0x9f1239u32, 1.0)
+            ok: ui.Color.from_rgb(0x0f766eu32, 1.0)
             dark: false
         }
     }
@@ -85,15 +87,15 @@ priv fn tg_is_ready(s: State) -> bool {
     s.tg_bot_connected || s.tg_stage is .Ready
 }
 
-priv fn paint_nimbus_emblem(mut c: ui.canvas.Ctx, accent: ui.Color, cyan: ui.Color) {
+priv fn paint_nimbus_emblem(mut c: ui.canvas.Ctx, gold: ui.Color, wing: ui.Color) {
+    // Stylized Golden Snitch + diagonal Nimbus 2000 broomstick fallback glyph
     let center = ui.canvas.Pt.new(19.0, 19.0)
-    let glow_ring = ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.with_alpha(accent, 0.35) }
-    let inner_arc = ui.canvas.StrokeStyle { width: 2.6, ink: cyan }
-    let accent_arc = ui.canvas.StrokeStyle { width: 2.4, ink: accent }
-    c.ring(center, 16.0, 0.0, 6.28318, 1.0, glow_ring)
-    c.arc(center, 12.0, -0.8, 2.35, inner_arc)
-    c.arc(center, 7.5, 2.0, 5.3, accent_arc)
-    c.line(ui.canvas.Pt.new(12.0, 19.5), ui.canvas.Pt.new(26.0, 19.5), inner_arc)
+    let broom = ui.canvas.StrokeStyle { width: 2.6, ink: gold }
+    let filigree = ui.canvas.StrokeStyle { width: 2.0, ink: wing }
+    c.line(ui.canvas.Pt.new(6.0, 32.0), ui.canvas.Pt.new(32.0, 6.0), broom)
+    c.ring(center, 5.2, 0.0, 6.28318, 1.0, broom)
+    c.arc(ui.canvas.Pt.new(11.0, 15.0), 7.0, 2.2, 4.7, filigree)
+    c.arc(ui.canvas.Pt.new(27.0, 15.0), 7.0, -1.5, 0.9, filigree)
 }
 
 priv fn paint_storage_donut(
@@ -107,41 +109,51 @@ priv fn paint_storage_donut(
     c.ring(center, 25.0, 0.0, 6.28318, 1.0, track)
 
     let total = total_storage_bytes(summary)
-    if total == 0 {
-        return
-    }
-    let tau: f32 = 6.283185
-    let tg_f = (summary.tg_bytes.to_f32() / total.to_f32()) * anim
-    let gd_f = (summary.gd_bytes.to_f32() / total.to_f32()) * anim
-    let loc_f = (summary.local_bytes.to_f32() / total.to_f32()) * anim
+    if total > 0 {
+        let tau: f32 = 6.283185
+        let tg_f = (summary.tg_bytes.to_f32() / total.to_f32()) * anim
+        let gd_f = (summary.gd_bytes.to_f32() / total.to_f32()) * anim
+        let loc_f = (summary.local_bytes.to_f32() / total.to_f32()) * anim
 
-    let a0: f32 = -1.5708
-    if tg_f > 0.005 {
-        let a1 = a0 + (tg_f * tau)
-        c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.tg })
-        a0 = a1
+        let a0: f32 = -1.5708
+        if tg_f > 0.005 {
+            let a1 = a0 + (tg_f * tau)
+            c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.tg })
+            a0 = a1
+        }
+        if gd_f > 0.005 {
+            let a1 = a0 + (gd_f * tau)
+            c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.gd })
+            a0 = a1
+        }
+        if loc_f > 0.005 {
+            let a1 = a0 + (loc_f * tau)
+            c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.loc })
+        }
     }
-    if gd_f > 0.005 {
-        let a1 = a0 + (gd_f * tau)
-        c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.gd })
-        a0 = a1
-    }
-    if loc_f > 0.005 {
-        let a1 = a0 + (loc_f * tau)
-        c.arc(center, 25.0, a0, a1, ui.canvas.StrokeStyle { width: 6.5, ink: p.loc })
-    }
+
+    // Subtle miniature Deathly Hallows glyph inside the Vault Ledger ring
+    let hallows = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.with_alpha(p.accent, 0.72) }
+    let top = ui.canvas.Pt.new(34.0, 22.0)
+    let bl = ui.canvas.Pt.new(23.0, 42.0)
+    let br = ui.canvas.Pt.new(45.0, 42.0)
+    c.line(top, bl, hallows)
+    c.line(bl, br, hallows)
+    c.line(br, top, hallows)
+    c.ring(ui.canvas.Pt.new(34.0, 35.5), 6.2, 0.0, 6.28318, 1.0, hallows)
+    c.line(top, ui.canvas.Pt.new(34.0, 42.0), hallows)
 }
 
 priv fn paint_empty_cloud(mut c: ui.canvas.Ctx, p: Palette) {
     let center = ui.canvas.Pt.new(64.0, 46.0)
-    let ring1 = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.with_alpha(p.accent, 0.25) }
-    let ring2 = ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.with_alpha(p.tg, 0.50) }
-    let glow = ui.canvas.StrokeStyle { width: 2.3, ink: p.accent }
-    c.ring(center, 36.0, 0.0, 6.28318, 1.0, ring1)
-    c.arc(center, 26.0, -1.2, 2.2, ring2)
-    c.arc(ui.canvas.Pt.new(52.0, 48.0), 12.0, 1.8, 5.2, glow)
-    c.arc(ui.canvas.Pt.new(76.0, 48.0), 12.0, 4.2, 7.6, glow)
-    c.line(ui.canvas.Pt.new(48.0, 58.0), ui.canvas.Pt.new(80.0, 58.0), glow)
+    let ring = ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.with_alpha(p.accent, 0.45) }
+    let broom = ui.canvas.StrokeStyle { width: 2.5, ink: p.accent }
+    let wing = ui.canvas.StrokeStyle { width: 2.0, ink: p.tg }
+    c.ring(center, 34.0, 0.0, 6.28318, 1.0, ring)
+    c.line(ui.canvas.Pt.new(40.0, 66.0), ui.canvas.Pt.new(88.0, 26.0), broom)
+    c.ring(center, 9.0, 0.0, 6.28318, 1.0, broom)
+    c.arc(ui.canvas.Pt.new(48.0, 39.0), 14.0, 2.1, 4.7, wing)
+    c.arc(ui.canvas.Pt.new(80.0, 39.0), 14.0, -1.5, 1.0, wing)
 }
 
 priv fn nav_item(
@@ -222,10 +234,10 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
     })
 
     v.col("sidebar", ui.Box { w: .Fixed { pt: 256.0 }, h: .Fill, gap: 12.0, style: sidebar_st }) { mut v =>
-        // Brand emblem (transparent RGBA logo, no card/border behind it)
+        // Brand emblem (transparent Nimbus 2000 broom + Golden Snitch, no card behind it)
         v.row("brand", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             if !s.logo_image_id.is_none() {
-                v.image("brand_logo", ui.Size { w: 42.0, h: 42.0 }, s.logo_image_id)
+                v.image("brand_logo", ui.Size { w: 44.0, h: 44.0 }, s.logo_image_id)
             } else {
                 v.canvas("emblem", ui.Size { w: 38.0, h: 38.0 }) { mut c, _t =>
                     paint_nimbus_emblem(mut c, p.accent, p.tg)
@@ -233,29 +245,29 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
             }
             v.col("brand_txt", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
                 v.text("name", APP_NAME, brand_st)
-                v.text("ver", "Spatial Cloud", muted_st)
+                v.text("ver", "Model 2000 • Vault", muted_st)
             }
             v.space()
-            ui.kit.badge(mut v, "ver_tag", "2.0", .Accent, kit_theme)
+            ui.kit.badge(mut v, "ver_tag", "2000", .Warn, kit_theme)
         }
 
         ui.kit.divider_h(mut v, "div_top", kit_theme)
 
         // Navigation
         v.col("nav", ui.Box { gap: 3.0 }) { mut v =>
-            v.text("nav_hdr", "CLOUD LOCATIONS", section_st)
-            nav_item(mut v, "nav_all", "All Cloud", "sparkles", s.provider is .All, .None, p, .SelectProvider(.All))
+            v.text("nav_hdr", "REALMS & VAULTS", section_st)
+            nav_item(mut v, "nav_all", "Great Hall (All)", "sparkles", s.provider is .All, .None, p, .SelectProvider(.All))
             let tg_dot: Option<ui.Color> = .Some(if tg_is_ready(s) { p.ok } else { p.subtle })
-            nav_item(mut v, "nav_tg", "Telegram", "paperplane.fill", s.provider is .Telegram, tg_dot, p, .SelectProvider(.Telegram))
+            nav_item(mut v, "nav_tg", "Owl Post (TG)", "paperplane.fill", s.provider is .Telegram, tg_dot, p, .SelectProvider(.Telegram))
             let gd_dot: Option<ui.Color> = .Some(if s.gd_connected { p.ok } else { p.subtle })
-            nav_item(mut v, "nav_gd", "Google Drive", "icloud.fill", s.provider is .GDrive, gd_dot, p, .SelectProvider(.GDrive))
-            nav_item(mut v, "nav_loc", "Local Vault", "internaldrive.fill", s.provider is .Local, .Some(p.loc), p, .SelectProvider(.Local))
-            nav_item(mut v, "nav_star", "Starred", "star.fill", s.provider is .Starred, .None, p, .SelectProvider(.Starred))
+            nav_item(mut v, "nav_gd", "Gringotts (Drive)", "key.fill", s.provider is .GDrive, gd_dot, p, .SelectProvider(.GDrive))
+            nav_item(mut v, "nav_loc", "Room of Req.", "shippingbox.fill", s.provider is .Local, .Some(p.loc), p, .SelectProvider(.Local))
+            nav_item(mut v, "nav_star", "Pensieve (Starred)", "star.fill", s.provider is .Starred, .None, p, .SelectProvider(.Starred))
         }
 
-        // Storage Telemetry Glass Card
+        // Vault Ledger Glass Card (with Deathly Hallows donut)
         v.col("quota_card", ui.Box { style: glass_card, gap: 8.0 }) { mut v =>
-            v.text("q_hdr", "STORAGE TELEMETRY", section_st)
+            v.text("q_hdr", "VAULT LEDGER", section_st)
             let ring_anim = v.spring("donut", 1.0, motion.SETTLE)
             v.row("q_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.canvas("donut", ui.Size { w: 68.0, h: 68.0 }) { mut c, _t =>
@@ -263,30 +275,30 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
                 }
                 v.col("q_stats", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                     v.text("q_total", format_bytes(total_storage_bytes(s.summary)), mono_st)
-                    v.text("q_tg", "TG  ${format_bytes(s.summary.tg_bytes)}", muted_st)
-                    v.text("q_gd", "GD  ${format_bytes(s.summary.gd_bytes)}", muted_st)
-                    v.text("q_loc", "LOC ${format_bytes(s.summary.local_bytes)}", muted_st)
+                    v.text("q_tg", "OWL ${format_bytes(s.summary.tg_bytes)}", muted_st)
+                    v.text("q_gd", "GRN ${format_bytes(s.summary.gd_bytes)}", muted_st)
+                    v.text("q_loc", "RoR ${format_bytes(s.summary.local_bytes)}", muted_st)
                 }
             }
         }
 
-        // WebDAV System Drive Glass Card
+        // Floo Network WebDAV Card
         v.col("dav_card", ui.Box { style: glass_card, gap: 6.0 }) { mut v =>
             v.row("dav_hdr_row", ui.Box { align: .Center }) { mut v =>
-                v.text("dav_hdr", "SYSTEM DRIVE", section_st)
+                v.text("dav_hdr", "FLOO NETWORK DRIVE", section_st)
                 v.space()
                 let dav_tone: ui.kit.BadgeTone = if s.webdav_running { .Ok } else { .Neutral }
-                ui.kit.badge(mut v, "dav_badge", if s.webdav_running { "LIVE" } else { "OFF" }, dav_tone, kit_theme)
+                ui.kit.badge(mut v, "dav_badge", if s.webdav_running { "OPEN" } else { "SEALED" }, dav_tone, kit_theme)
             }
             v.col("dav_sw_box", ui.Box { w: .Fixed { pt: 204.0 } }) { mut v =>
-                ui.kit.switch(mut v, "dav_sw", "WebDAV Drive", s.webdav_running, .ToggleWebDav, kit_theme)
+                ui.kit.switch(mut v, "dav_sw", "WebDAV Floo", s.webdav_running, .ToggleWebDav, kit_theme)
             }
             v.text("dav_url", s.webdav_url, muted_st)
             if s.webdav_running {
                 ui.kit.button(
                     mut v,
                     "open_finder",
-                    "Mount in Finder",
+                    "Enter via Finder",
                     ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0, fill: true },
                     kit_theme,
                     .OpenWebDavInFinder,
@@ -298,11 +310,11 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
 
         // Account connections
         v.col("conn", ui.Box { gap: 6.0 }) { mut v =>
-            v.text("conn_hdr", "ACCOUNTS", section_st)
+            v.text("conn_hdr", "MAGICAL LINKS", section_st)
             ui.kit.button(
                 mut v,
                 "conn_tg",
-                if tg_is_ready(s) { "Telegram • Connected" } else { "Connect Telegram" },
+                if tg_is_ready(s) { "Owl Post • Linked" } else { "Link Owl Post (TG)" },
                 ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true },
                 kit_theme,
                 .OpenConnectTelegram,
@@ -310,7 +322,7 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
             ui.kit.button(
                 mut v,
                 "conn_gd",
-                if s.gd_connected { "Drive • Connected" } else { "Connect Google Drive" },
+                if s.gd_connected { "Gringotts • Linked" } else { "Link Gringotts (Drive)" },
                 ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true },
                 kit_theme,
                 .OpenConnectGDrive,
@@ -343,33 +355,49 @@ priv fn draw_toolbar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
         color: .Some(p.subtle)
     })
     let title_label = match s.provider {
-        .All => "All Cloud"
-        .Telegram => "Telegram"
-        .GDrive => "Google Drive"
-        .Local => "Local Vault"
-        .Starred => "Starred"
+        .All => "Great Hall"
+        .Telegram => "Owl Post"
+        .GDrive => "Gringotts Vault"
+        .Local => "Room of Requirement"
+        .Starred => "Pensieve"
     }
     let item_count = s.folders.len() + s.files.len()
 
     v.col("toolbar", ui.Box { gap: 10.0 }) { mut v =>
+        // Atmospheric Hogwarts Great Hall midnight banner
+        if !s.banner_image_id.is_none() {
+            let banner_frame = v.style(ui.Style {
+                border_w: 1.0
+                border: .Some(ui.Color.with_alpha(p.accent, if p.dark { 0.38 } else { 0.45 }))
+                radius: 14.0
+                corners: .Rounded
+                shadow_blur: 14.0
+                shadow_dy: 3.0
+                shadow_alpha: if p.dark { 0.32 } else { 0.14 }
+            })
+            v.row("hogwarts_banner_row", ui.Box { w: .Fill, h: .Fixed { pt: 86.0 }, style: banner_frame, justify: .Center, align: .Center }) { mut v =>
+                v.image("hogwarts_banner", ui.Size { w: 690.0, h: 84.0 }, s.banner_image_id)
+            }
+        }
+
         // Hero workspace header + primary actions
         v.row("top_bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.row("title_group", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 v.text("hero_title", title_label, hero_st)
-                ui.kit.badge(mut v, "count_pill", "$item_count items", .Neutral, kit_theme)
+                ui.kit.badge(mut v, "count_pill", "$item_count scrolls", .Neutral, kit_theme)
             }
             v.space()
-            ui.kit.button(mut v, "paste_btn", "Paste", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .PasteClipboard)
-            ui.kit.button(mut v, "new_folder_btn", "+ Folder", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }, kit_theme, .OpenNewFolder)
+            ui.kit.button(mut v, "paste_btn", "Accio Paste", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .PasteClipboard)
+            ui.kit.button(mut v, "new_folder_btn", "+ Trunk", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0 }, kit_theme, .OpenNewFolder)
             let upload_lbl = match s.provider {
-                .GDrive => "+ Upload (Drive)"
-                .Telegram => "+ Upload (TG)"
+                .GDrive => "+ Deposit"
+                .Telegram => "+ Send Owl"
                 _ => "+ Upload"
             }
             ui.kit.button(mut v, "upload_btn", upload_lbl, ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, kit_theme, .UploadFiles)
-            ui.kit.button(mut v, "refresh_btn", "Sync", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .RefreshView)
-            ui.kit.button(mut v, "theme_btn", if s.dark { "Light" } else { "Dark" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .ToggleTheme)
-            ui.kit.button(mut v, "insp_btn", "Info", ui.kit.ButtonStyle { kind: if s.inspector_open { .Secondary } else { .Ghost }, size: .Sm, radius: 8.0 }, kit_theme, .ToggleInspector)
+            ui.kit.button(mut v, "refresh_btn", "Revelio Sync", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .RefreshView)
+            ui.kit.button(mut v, "theme_btn", if s.dark { "Lumos" } else { "Nox" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, kit_theme, .ToggleTheme)
+            ui.kit.button(mut v, "insp_btn", "Pensieve", ui.kit.ButtonStyle { kind: if s.inspector_open { .Secondary } else { .Ghost }, size: .Sm, radius: 8.0 }, kit_theme, .ToggleInspector)
         }
 
         // Breadcrumbs row (only when inside subfolder)
@@ -399,7 +427,7 @@ priv fn draw_toolbar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
         v.row("filter_bar", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             v.field(
                 "search",
-                "Search across all clouds...",
+                "Revelio — search scrolls, relics & vaults...",
                 s.search_query,
                 ui.FieldSpec { w: .Fill, style: field_st },
                 { move text => .SearchChanged(text) },
@@ -618,14 +646,18 @@ priv fn draw_browser(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
                 pad: ui.Insets.all(40.0)
             })
             v.col("empty", ui.Box { style: empty_st, align: .Center, gap: 10.0 }) { mut v =>
-                v.canvas("empty_art", ui.Size { w: 128.0, h: 92.0 }) { mut c, _t =>
-                    paint_empty_cloud(mut c, p)
+                if !s.owl_image_id.is_none() {
+                    v.image("empty_owl", ui.Size { w: 128.0, h: 128.0 }, s.owl_image_id)
+                } else {
+                    v.canvas("empty_art", ui.Size { w: 128.0, h: 92.0 }) { mut c, _t =>
+                        paint_empty_cloud(mut c, p)
+                    }
                 }
-                v.text("empty_t", "Your spatial cloud is ready", title_st)
-                v.text("empty_sub", "Upload files, paste from Finder (Cmd+V), or connect Telegram & Google Drive.", muted_st)
+                v.text("empty_t", "No scrolls in this vault yet", title_st)
+                v.text("empty_sub", "Send files by Owl Post, paste with Cmd+V, or summon from Gringotts Drive.", muted_st)
                 v.row("empty_btns", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                    ui.kit.button(mut v, "eu", "Upload Files", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 9.0 }, kit_theme, .UploadFiles)
-                    ui.kit.button(mut v, "ef", "New Folder", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 9.0 }, kit_theme, .OpenNewFolder)
+                    ui.kit.button(mut v, "eu", "Send Scroll", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 9.0 }, kit_theme, .UploadFiles)
+                    ui.kit.button(mut v, "ef", "New Trunk", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 9.0 }, kit_theme, .OpenNewFolder)
                 }
             }
             return
@@ -756,11 +788,15 @@ priv fn draw_inspector(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: 
     })
 
     v.col("inspector", ui.Box { w: .Fixed { pt: 308.0 }, h: .Fill, gap: 12.0, style: pane_st }) { mut v =>
-        v.text("insp_hdr", "INSPECTOR & PREVIEW", section_st)
+        v.text("insp_hdr", "PENSIEVE INSPECTOR", section_st)
         let .Some(sel) = find_selected_file(s) else {
-            v.col("no_sel", ui.Box { style: card_st, align: .Center, gap: 8.0 }) { mut v =>
-                v.system_symbol("ico", "sidebar.right", 32.0, 24.0, 1u8, .Color { color: p.subtle })
-                v.text("t", "Select a file to preview", muted_st)
+            v.col("no_sel", ui.Box { style: card_st, align: .Center, gap: 10.0 }) { mut v =>
+                if !s.vault_image_id.is_none() {
+                    v.image("vault_art", ui.Size { w: 124.0, h: 124.0 }, s.vault_image_id)
+                } else {
+                    v.system_symbol("ico", "key.fill", 32.0, 24.0, 1u8, .Color { color: p.accent })
+                }
+                v.text("t", "Select a scroll or relic to inspect its magic", muted_st)
             }
             return
         }
@@ -814,13 +850,13 @@ priv fn draw_inspector(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: 
         ui.kit.divider_h(mut v, "div_insp", kit_theme)
 
         v.col("actions", ui.Box { gap: 6.0 }) { mut v =>
-            ui.kit.button(mut v, "ql_btn", "QuickLook Preview", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .QuickLookSelected)
-            ui.kit.button(mut v, "save_btn", "Save As...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .SaveSelectedAs)
+            ui.kit.button(mut v, "ql_btn", "Revelio Preview", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .QuickLookSelected)
+            ui.kit.button(mut v, "save_btn", "Summon Copy...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .SaveSelectedAs)
             v.row("act_row", ui.Box { gap: 6.0 }) { mut v =>
-                ui.kit.button(mut v, "star_btn", if sel.starred { "Unstar" } else { "Star" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .ToggleStarSelected)
-                ui.kit.button(mut v, "ren_btn", "Rename", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .OpenRename)
+                ui.kit.button(mut v, "star_btn", if sel.starred { "Unstar" } else { "Favorite" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .ToggleStarSelected)
+                ui.kit.button(mut v, "ren_btn", "Inscribe", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 8.0, fill: true }, kit_theme, .OpenRename)
             }
-            ui.kit.button(mut v, "del_btn", "Delete", ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 8.0, fill: true }, kit_theme, .DeleteSelected)
+            ui.kit.button(mut v, "del_btn", "Vanish", ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 8.0, fill: true }, kit_theme, .DeleteSelected)
         }
     }
 }
@@ -844,7 +880,7 @@ priv fn draw_modals(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui.
 
     match s.modal {
         .ConnectTelegram => {
-            ui.kit.dialog(mut v, "dlg_tg", true, "Telegram Cloud Storage", kit_theme, .CloseModal) { mut v =>
+            ui.kit.dialog(mut v, "dlg_tg", true, "Owl Post — Telegram Cloud", kit_theme, .CloseModal) { mut v =>
                 v.col("tg_body", ui.Box { gap: 10.0 }) { mut v =>
                     let mode_labels: [str; 2] = ["Bot (Instant)", "Personal (TDLib)"]
                     let mode_ix: u64 = if s.tg_mode is .Bot { 0 } else { 1 }
@@ -908,7 +944,7 @@ priv fn draw_modals(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui.
             }
         }
         .ConnectGDrive => {
-            ui.kit.dialog(mut v, "dlg_gd", true, "Google Drive", kit_theme, .CloseModal) { mut v =>
+            ui.kit.dialog(mut v, "dlg_gd", true, "Gringotts — Google Drive", kit_theme, .CloseModal) { mut v =>
                 v.col("gd_body", ui.Box { gap: 12.0 }) { mut v =>
                     if s.gd_connected {
                         ui.kit.badge(mut v, "gd_ok", "Connected: ${s.gd_account_label}", .Ok, kit_theme)
@@ -941,18 +977,18 @@ priv fn draw_modals(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui.
             }
         }
         .NewFolder => {
-            ui.kit.dialog(mut v, "dlg_nf", true, "New Folder", kit_theme, .CloseModal) { mut v =>
+            ui.kit.dialog(mut v, "dlg_nf", true, "Conjure New Trunk", kit_theme, .CloseModal) { mut v =>
                 v.col("nf_body", ui.Box { gap: 10.0 }) { mut v =>
-                    v.field("nf_name", "Folder name", s.modal_input, ui.FieldSpec { style: field_st }, { move x => .ModalInputChanged(x) })
-                    ui.kit.button(mut v, "nf_ok", "Create Folder", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, fill: true }, kit_theme, .SubmitModal)
+                    v.field("nf_name", "Trunk name", s.modal_input, ui.FieldSpec { style: field_st }, { move x => .ModalInputChanged(x) })
+                    ui.kit.button(mut v, "nf_ok", "Conjure Trunk", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, fill: true }, kit_theme, .SubmitModal)
                 }
             }
         }
         .Rename => {
-            ui.kit.dialog(mut v, "dlg_rn", true, "Rename Item", kit_theme, .CloseModal) { mut v =>
+            ui.kit.dialog(mut v, "dlg_rn", true, "Inscribe New Name", kit_theme, .CloseModal) { mut v =>
                 v.col("rn_body", ui.Box { gap: 10.0 }) { mut v =>
-                    v.field("rn_name", "New name", s.modal_input, ui.FieldSpec { style: field_st }, { move x => .ModalInputChanged(x) })
-                    ui.kit.button(mut v, "rn_ok", "Save Name", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, fill: true }, kit_theme, .SubmitModal)
+                    v.field("rn_name", "New inscription", s.modal_input, ui.FieldSpec { style: field_st }, { move x => .ModalInputChanged(x) })
+                    ui.kit.button(mut v, "rn_ok", "Inscribe Name", ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, fill: true }, kit_theme, .SubmitModal)
                 }
             }
         }

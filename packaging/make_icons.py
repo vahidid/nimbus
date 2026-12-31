@@ -157,30 +157,30 @@ def build_macos_squircle_icon(logo_rgba: Image.Image, size: int = 1024) -> Image
     body = size - 2 * pad
     radius = int(round(body * 0.2237))
 
-    # Draw base obsidian-indigo vertical gradient inside a rounded mask.
+    # Draw base Hogwarts Midnight mahogany-obsidian vertical gradient inside a rounded mask.
     grad = Image.new("RGBA", (body, body), (0, 0, 0, 0))
     gpx = grad.load()
     for y in range(body):
         t = y / float(max(1, body - 1))
-        # Deep midnight indigo (#111936) -> rich slate obsidian (#080c19)
-        r = int(round(17 * (1.0 - t) + 8 * t))
-        g = int(round(25 * (1.0 - t) + 12 * t))
-        b = int(round(54 * (1.0 - t) + 25 * t))
+        # Deep Hogwarts Midnight plum (#1D1426) -> obsidian (#0B0812)
+        r = int(round(29 * (1.0 - t) + 11 * t))
+        g = int(round(20 * (1.0 - t) + 8 * t))
+        b = int(round(38 * (1.0 - t) + 18 * t))
         for x in range(body):
             gpx[x, y] = (r, g, b, 255)
 
-    # Subtle radial indigo-cyan aura behind the cloud inside the squircle.
+    # Subtle warm antique-gold candlelight aura behind the emblem inside the squircle.
     glow = Image.new("RGBA", (body, body), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     cx, cy = body // 2, int(body * 0.48)
-    gd.ellipse((cx - body * 0.34, cy - body * 0.28, cx + body * 0.34, cy + body * 0.28), fill=(56, 189, 248, 52))
+    gd.ellipse((cx - body * 0.34, cy - body * 0.28, cx + body * 0.34, cy + body * 0.28), fill=(229, 185, 92, 68))
     glow = glow.filter(ImageFilter.GaussianBlur(radius=int(body * 0.14)))
     grad = Image.alpha_composite(grad, glow)
 
-    # Crisp subtle specular rim around the squircle edge.
+    # Burnished antique Hogwarts gold rim around the squircle edge.
     rim = Image.new("RGBA", (body, body), (0, 0, 0, 0))
     rd = ImageDraw.Draw(rim)
-    rd.rounded_rectangle((1, 1, body - 2, body - 2), radius=radius, outline=(148, 163, 255, 72), width=max(2, size // 256))
+    rd.rounded_rectangle((1, 1, body - 2, body - 2), radius=radius, outline=(212, 168, 83, 118), width=max(2, size // 220))
     grad = Image.alpha_composite(grad, rim)
 
     # Apply rounded mask so outer corners are cleanly transparent.
@@ -270,7 +270,25 @@ def main() -> int:
     parser.add_argument("--from-transparent", help="Existing transparent RGBA logo.png to derive platform icons from")
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parent.parent), help="Nimbus repo root")
     parser.add_argument("--qa-sheet", help="Optional path to write a 3-panel visual QA sheet")
+    parser.add_argument("--key-art", nargs=2, metavar=("SRC", "DST"), help="Key a single isolated illustration on white bg to transparent RGBA PNG")
+    parser.add_argument("--size", type=int, default=512, help="Output square size for --key-art (default 512)")
     args = parser.parse_args()
+
+    if args.key_art:
+        src_p, dst_p = args.key_art
+        raw = Image.open(src_p)
+        keyed = remove_white_bg_floodfill(raw, lum_low=226, lum_high=248, sat_thresh=18)
+        art = trim_and_center(keyed, canvas_size=args.size, padding_ratio=0.06)
+        dst = Path(dst_p)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        art.save(dst, "PNG")
+        c0 = art.getpixel((0, 0))[3]
+        c1 = art.getpixel((args.size - 1, 0))[3]
+        c2 = art.getpixel((0, args.size - 1))[3]
+        c3 = art.getpixel((args.size - 1, args.size - 1))[3]
+        center = art.getpixel((args.size // 2, args.size // 2))[3]
+        print(f"wrote keyed art {dst} ({art.size}, corners=({c0},{c1},{c2},{c3}), center={center})")
+        return 0
 
     root = Path(args.repo_root)
     assets = root / "assets"

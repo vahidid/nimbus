@@ -10,8 +10,8 @@ PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}"
 
 mkdir -p "$DIST" "$BUILD/lib/arm64-v8a" "$BUILD/res"
 
-echo "==> Fetching Blood dependencies for android/"
-(cd "$ANDROID_DIR" && blood pkg fetch)
+echo "==> Locking and fetching Blood dependencies for android/"
+(cd "$ANDROID_DIR" && blood pkg lock && blood pkg fetch)
 
 UI_DIR=""
 UI_ANDROID_DIR=""
