@@ -7,7 +7,7 @@
 #define MyAppExeName "nimbus.exe"
 
 [Setup]
-AppId={{8D6B5F47-31F1-4B6C-9F3D-NIMBUS000001}}
+AppId={{8D6B5F47-31F1-4B6C-9F3D-4E1B2A000001}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}

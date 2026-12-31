@@ -30,12 +30,16 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path "$Stage\*" -DestinationPath $ZipPath
 Write-Host "Wrote portable archive: $ZipPath"
 
-$Iscc = Get-Command iscc -ErrorAction SilentlyContinue
-if (-not $Iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-  $Iscc = Get-Item "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+$IsccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+$IsccExe = $null
+if ($IsccCmd) {
+  $IsccExe = $IsccCmd.Source
+} elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+  $IsccExe = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 }
-if ($Iscc) {
-  & $Iscc.FullName "/DMyAppVersion=$Version" (Join-Path $PSScriptRoot "nimbus.iss")
+if ($IsccExe) {
+  & $IsccExe "/DMyAppVersion=$Version" (Join-Path $PSScriptRoot "nimbus.iss")
+  if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
   Write-Host "Wrote Windows installer in $Dist"
 } else {
   Write-Warning "Inno Setup (iscc) not found; skipped setup.exe generation."
