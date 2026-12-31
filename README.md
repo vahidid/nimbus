@@ -29,7 +29,7 @@ Prebuilt installers are generated automatically via **GitHub Actions** on every 
 | **macOS (Apple Silicon)** | `Nimbus-<ver>-macos-arm64.dmg` / `.zip` | Drag `Nimbus.app` into `/Applications` |
 | **Linux (x86_64)** | `Nimbus-<ver>-linux-x86_64.deb` / `.tar.gz` | `sudo dpkg -i Nimbus-*.deb` or run `./install.sh` |
 | **Windows (x86_64)** | `Nimbus-<ver>-windows-x86_64-setup.exe` / `.zip` | Inno Setup installer (no admin required) |
-| **Android (arm64-v8a)** | `Nimbus-<ver>-android-arm64.apk` | NativeActivity Vulkan preview APK (experimental) |
+| **Android (arm64-v8a)** | `Nimbus-<ver>-android-arm64.apk` | Full **Nimbus 2000** NativeActivity Vulkan app (Owl Post, Gringotts, Local Vault, Previews, Device Upload) |
 
 > **macOS note:** Release builds are ad-hoc signed. If Gatekeeper blocks first launch, run:
 > `xattr -dr com.apple.quarantine /Applications/Nimbus.app`
@@ -142,7 +142,7 @@ All local credentials and runtime artifacts are strictly excluded from git via `
 ## Roadmap
 
 - [ ] Complete Telegram personal app submission (`my.telegram.org`) & end-to-end TDLib Saved Messages walkthrough
-- [ ] Full Google Drive / Telegram Bot sync inside the Android Vulkan mobile shell
+- [x] Full Google Drive / Telegram Bot sync, previews & device uploads inside the Android Vulkan mobile app
 - [ ] Signed/notarized macOS `.dmg` and Windows Authenticode installer
 - [ ] Resumable pause/resume queue persistence across restarts
 

@@ -1,0 +1,536 @@
+namespace nimbus_android
+
+priv struct MobilePalette {
+    pub bg_top: ui.Color
+    pub bg_bottom: ui.Color
+    pub card: ui.Color
+    pub card_alt: ui.Color
+    pub border: ui.Color
+    pub border_bright: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub subtle: ui.Color
+    pub accent: ui.Color
+    pub accent_ink: ui.Color
+    pub tg: ui.Color
+    pub gd: ui.Color
+    pub loc: ui.Color
+    pub danger: ui.Color
+    pub ok: ui.Color
+}
+
+priv fn palette(dark: bool) -> MobilePalette {
+    if dark {
+        MobilePalette {
+            bg_top: ui.Color.from_rgb(0x0b0a12u32, 1.0)
+            bg_bottom: ui.Color.from_rgb(0x161224u32, 1.0)
+            card: ui.Color.from_rgb(0x1c1729u32, 0.94)
+            card_alt: ui.Color.from_rgb(0x251e36u32, 0.96)
+            border: ui.Color.from_rgb(0x3a2f4du32, 0.90)
+            border_bright: ui.Color.from_rgb(0xe5b95cu32, 0.92)
+            text: ui.Color.from_rgb(0xfaf3e0u32, 1.0)
+            muted: ui.Color.from_rgb(0xb8a98eu32, 1.0)
+            subtle: ui.Color.from_rgb(0x7c6f60u32, 1.0)
+            accent: ui.Color.from_rgb(0xe5b95cu32, 1.0)
+            accent_ink: ui.Color.from_rgb(0x14101du32, 1.0)
+            tg: ui.Color.from_rgb(0x4f9dffu32, 1.0)
+            gd: ui.Color.from_rgb(0x22c58bu32, 1.0)
+            loc: ui.Color.from_rgb(0xf5b041u32, 1.0)
+            danger: ui.Color.from_rgb(0xe04f5fu32, 1.0)
+            ok: ui.Color.from_rgb(0x22c58bu32, 1.0)
+        }
+    } else {
+        MobilePalette {
+            bg_top: ui.Color.from_rgb(0xf7f1e3u32, 1.0)
+            bg_bottom: ui.Color.from_rgb(0xede2c8u32, 1.0)
+            card: ui.Color.from_rgb(0xfcf8eeu32, 0.96)
+            card_alt: ui.Color.from_rgb(0xf2e4c8u32, 0.98)
+            border: ui.Color.from_rgb(0xd5c29bu32, 0.95)
+            border_bright: ui.Color.from_rgb(0x8b1e2bu32, 0.88)
+            text: ui.Color.from_rgb(0x231912u32, 1.0)
+            muted: ui.Color.from_rgb(0x5d4b3bu32, 1.0)
+            subtle: ui.Color.from_rgb(0x84715au32, 1.0)
+            accent: ui.Color.from_rgb(0x8b1e2bu32, 1.0)
+            accent_ink: ui.Color.from_rgb(0xfaf3e0u32, 1.0)
+            tg: ui.Color.from_rgb(0x1d4ed8u32, 1.0)
+            gd: ui.Color.from_rgb(0x0f766eu32, 1.0)
+            loc: ui.Color.from_rgb(0xb45309u32, 1.0)
+            danger: ui.Color.from_rgb(0x9f1239u32, 1.0)
+            ok: ui.Color.from_rgb(0x0f766eu32, 1.0)
+        }
+    }
+}
+
+priv fn prov_color(key: str, p: MobilePalette) -> ui.Color {
+    match key {
+        "telegram" => p.tg
+        "gdrive" => p.gd
+        "local" => p.loc
+        _ => p.accent
+    }
+}
+
+priv fn img_handle(id: u64) -> ui.ImageId {
+    ui.ImageId { raw: id.to_u32() }
+}
+
+priv fn paint_fallback_emblem(mut c: ui.canvas.Ctx, gold: ui.Color, wing: ui.Color) {
+    let center = ui.canvas.Pt.new(18.0, 18.0)
+    let broom = ui.canvas.StrokeStyle { width: 2.5, ink: gold }
+    let filigree = ui.canvas.StrokeStyle { width: 1.8, ink: wing }
+    c.line(ui.canvas.Pt.new(5.0, 31.0), ui.canvas.Pt.new(31.0, 5.0), broom)
+    c.ring(center, 4.8, 0.0, 6.28318, 1.0, broom)
+    c.arc(ui.canvas.Pt.new(10.0, 14.0), 6.5, 2.2, 4.7, filigree)
+    c.arc(ui.canvas.Pt.new(26.0, 14.0), 6.5, -1.5, 0.9, filigree)
+}
+
+priv fn draw_transfer_card(s: MobileState, p: MobilePalette, mut v: ui.View<Msg>) {
+    if s.transfer.name.is_empty() && !s.transfer.active {
+        return
+    }
+    let tr = s.transfer
+    let pct: u64 = if tr.total_bytes > 0 {
+        let raw = (tr.done_bytes * 100) / tr.total_bytes
+        if raw > 100 { 100 } else { raw }
+    } else if tr.active { 0 } else { 100 }
+    let ratio: f32 = if tr.total_bytes > 0 {
+        tr.done_bytes.to_f32() / tr.total_bytes.to_f32()
+    } else if tr.active { 0.1 } else { 1.0 }
+    let kit_theme: ui.tokens.Theme = if s.dark { .Dark } else { .Light }
+    let st = v.style(ui.Style {
+        bg: .Some(p.card_alt)
+        border_w: 1.0
+        border: .Some(p.border_bright)
+        radius: 14.0
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let meta_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO), color: .Some(p.muted) })
+    let speed_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO), color: .Some(p.tg) })
+
+    v.col("tr_card", ui.Box { style: st, gap: 6.0 }) { mut v =>
+        v.row("tr_top", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.text("tr_t", "${tr.status}: ${tr.name}", title_st)
+            v.space()
+            v.text("tr_p", "$pct%", title_st)
+        }
+        v.row("tr_bot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("tr_s", format_speed(tr.speed_bps), speed_st)
+            v.text("tr_b", "${format_bytes(tr.done_bytes)} / ${format_bytes(tr.total_bytes)}", meta_st)
+            v.space()
+            let eta = format_eta(tr.eta_secs)
+            if !eta.is_empty() {
+                v.text("tr_e", eta, meta_st)
+            }
+        }
+        ui.kit.progress_bar(mut v, "tr_bar", ratio, 0.0, kit_theme)
+    }
+}
+
+priv fn draw_browser_screen(s: MobileState, p: MobilePalette, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let muted_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.muted) })
+    let mono_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO), color: .Some(p.muted) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 14.0
+        corners: .Rounded
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+    let btn_pri = v.style(ui.Style {
+        bg: .Some(p.accent)
+        color: .Some(p.accent_ink)
+        radius: 10.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 9.0)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let btn_sec = v.style(ui.Style {
+        bg: .Some(p.card)
+        color: .Some(p.text)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 10.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 9.0)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 12.0
+        color: .Some(p.text)
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(p.card_alt)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 8.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+
+    // Hogwarts Midnight Banner on root
+    if s.banner_ready && s.current_folder_id == 0 && s.search.is_empty() {
+        let bf = v.style(ui.Style {
+            border_w: 1.0
+            border: .Some(p.border_bright)
+            radius: 14.0
+            corners: .Rounded
+        })
+        v.row("banner_box", ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, style: bf, justify: .Center, align: .Center }) { mut v =>
+            v.image("banner_img", ui.Size { w: 360.0, h: 74.0 }, img_handle(IMG_BANNER_ID))
+        }
+    }
+
+    // Compact Vault Ledger summary
+    v.row("ledger", ui.Box { style: card_st, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("l_ttl", tab_label(s.tab), title_st)
+        v.space()
+        v.text("l_tot", format_bytes(total_storage_bytes(s.summary)), mono_st)
+        v.text("l_cnt", "OWL ${s.summary.tg_count} • GRN ${s.summary.gd_count} • RoR ${s.summary.local_count}", mono_st)
+    }
+
+    // Search field
+    v.field("search", "Revelio — search scrolls & vaults...", s.search, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field_st }, { move x => .SearchChanged(x) })
+
+    // Action row
+    v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_styled("a_scroll", "+ Scroll", btn_pri, .OpenScreen(.NewScroll))
+        v.button_styled("a_trunk", "+ Trunk", btn_sec, .OpenScreen(.NewFolder))
+        v.button_styled("a_dev", "+ Device", btn_sec, .LoadDeviceFiles)
+        v.button_styled("a_sync", "Sync", btn_sec, .RefreshSync)
+    }
+
+    draw_transfer_card(s, p, mut v)
+
+    // Breadcrumbs when inside a subfolder
+    if !s.breadcrumbs.is_empty() {
+        v.row("crumbs", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.button_styled("bc_root", "< Root", btn_sec, .GoBreadcrumb(0))
+            for bc in s.breadcrumbs {
+                v.button_styled("bc_${bc.id}", bc.name, btn_sec, .GoBreadcrumb(bc.id))
+            }
+        }
+    }
+
+    // Scrollable list of folders and files
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if s.folders.is_empty() && s.files.is_empty() {
+            v.col("empty", ui.Box { style: card_st, align: .Center, gap: 10.0 }) { mut v =>
+                if s.owl_ready {
+                    v.image("owl_empty", ui.Size { w: 120.0, h: 120.0 }, img_handle(IMG_OWL_ID))
+                }
+                v.text("et", "No scrolls in this vault yet", title_st)
+                v.text("es", "Tap + Scroll to write a note, + Device to upload, or open Links to connect Telegram / Google Drive.", muted_st)
+            }
+            return
+        }
+        for fd in s.folders {
+            let dot_st = v.style(ui.Style { bg: .Some(prov_color(fd.provider, p)), corners: .Circle })
+            v.row("fd_${fd.id}", ui.Box { style: card_st, align: .Center, gap: 10.0 }) { mut v =>
+                v.on_click(.OpenFolder(fd.id))
+                v.rect("d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot_st })
+                v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("n", "Trunk: ${fd.name}", title_st)
+                    v.text("m", provider_display(fd.provider), muted_st)
+                }
+                v.text("tag", short_provider_tag(fd.provider), badge_st)
+            }
+        }
+        for fi in s.files {
+            let dot_st = v.style(ui.Style { bg: .Some(prov_color(fi.provider, p)), corners: .Circle })
+            let sz: u64 = if fi.size_bytes > 0 { fi.size_bytes.to_u64() } else { 0 }
+            v.row("fi_${fi.id}", ui.Box { style: card_st, align: .Center, gap: 10.0 }) { mut v =>
+                v.on_click(.SelectFile(fi.id))
+                v.rect("d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot_st })
+                v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    let star_pfx = if fi.starred { "★ " } else { "" }
+                    v.text("n", "${star_pfx}${fi.name}", title_st)
+                    v.text("m", "${format_bytes(sz)} • ${fi.mime}", mono_st)
+                }
+                v.text("tag", short_provider_tag(fi.provider), badge_st)
+            }
+        }
+    }
+}
+
+priv fn draw_detail_screen(s: MobileState, p: MobilePalette, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let muted_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(p.text) })
+    let card_st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(14.0) })
+    let btn_pri = v.style(ui.Style { bg: .Some(p.accent), color: .Some(p.accent_ink), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let btn_sec = v.style(ui.Style { bg: .Some(p.card), color: .Some(p.text), border_w: 1.0, border: .Some(p.border), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let btn_del = v.style(ui.Style { bg: .Some(p.danger), color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+
+    v.row("d_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+        v.text("h", "Pensieve Inspector", muted_st)
+    }
+
+    let .Some(sel) = find_selected_file(s) else {
+        v.col("no_sel", ui.Box { style: card_st, align: .Center, gap: 10.0 }) { mut v =>
+            if s.vault_ready {
+                v.image("vault_img", ui.Size { w: 128.0, h: 128.0 }, img_handle(IMG_VAULT_ID))
+            }
+            v.text("t", "Select a scroll to inspect its magic.", muted_st)
+        }
+        return
+    }
+
+    let sz: u64 = if sel.size_bytes > 0 { sel.size_bytes.to_u64() } else { 0 }
+    v.col("meta", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+        v.text("name", sel.name, title_st)
+        v.text("m1", "Vault: ${provider_display(sel.provider)}", muted_st)
+        v.text("m2", "Size: ${format_bytes(sz)} • ${sel.mime}", muted_st)
+    }
+
+    v.scroll("prev_area", ui.Box { h: .Fill, style: card_st, gap: 8.0 }) { mut v =>
+        if s.preview_kind == "image" && s.preview_has_img {
+            let iw: f32 = if s.preview_img_w > 320 { 320.0 } else { s.preview_img_w.to_f32() }
+            let ih: f32 = if s.preview_img_w > 320 && s.preview_img_w > 0 {
+                (s.preview_img_h.to_f32() * 320.0) / s.preview_img_w.to_f32()
+            } else {
+                s.preview_img_h.to_f32()
+            }
+            v.image("prev_img", ui.Size { w: iw, h: ih }, img_handle(IMG_PREVIEW_ID))
+            v.text("prev_cap", s.preview_title, muted_st)
+        } else if s.preview_kind == "text" || s.preview_kind == "pdf" {
+            v.text("prev_t", s.preview_title, muted_st)
+            v.text("prev_b", s.preview_body, body_st)
+        } else {
+            if s.vault_ready {
+                v.image("vault_img2", ui.Size { w: 112.0, h: 112.0 }, img_handle(IMG_VAULT_ID))
+            }
+            v.text("prev_bin", if s.preview_body.is_empty() { "Tap Refresh Preview to download and inspect." } else { s.preview_body }, muted_st)
+        }
+    }
+
+    v.col("d_acts", ui.Box { gap: 8.0 }) { mut v =>
+        v.button_styled("ref_prev", "Revelio Preview / Cache", btn_pri, .RefreshPreview)
+        v.row("row2", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("star", if sel.starred { "Unstar" } else { "Favorite" }, btn_sec, .ToggleStarSelected)
+            v.button_styled("ren", "Inscribe Name", btn_sec, .OpenRename)
+            v.button_styled("del", "Vanish", btn_del, .DeleteSelected)
+        }
+    }
+}
+
+priv fn draw_links_screen(s: MobileState, p: MobilePalette, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let muted_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.muted) })
+    let ok_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p.ok) })
+    let card_st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(14.0) })
+    let field_st = v.style(ui.Style { bg: .Some(p.bg_top), border_w: 1.0, border: .Some(p.border), radius: 10.0, color: .Some(p.text), pad: ui.Insets.xy(10.0, 7.0) })
+    let btn_pri = v.style(ui.Style { bg: .Some(p.accent), color: .Some(p.accent_ink), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let btn_sec = v.style(ui.Style { bg: .Some(p.card_alt), color: .Some(p.text), border_w: 1.0, border: .Some(p.border), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let btn_del = v.style(ui.Style { bg: .Some(p.danger), color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+
+    v.row("lk_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+        v.text("h", "Magical Links", title_st)
+    }
+
+    v.scroll("lk_scroll", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        // Owl Post (Telegram Bot)
+        v.col("tg_box", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+            v.text("t_tg", "Owl Post — Telegram Bot Storage", title_st)
+            if s.tg_connected {
+                v.text("tg_ok", "Linked: ${s.tg_label} (Chat ${s.tg_chat_id})", ok_st)
+                v.text("tg_hint", "Uploads up to 18 MB directly; larger scrolls auto-chunk seamlessly.", muted_st)
+                v.button_styled("tg_out", "Unlink Owl Post", btn_del, .TgDisconnect)
+            } else {
+                v.text("tg_h", "Create a bot with @BotFather, add it as admin in a private channel, post a message, then tap Auto-detect.", muted_st)
+                v.field("tg_tok", "Bot Token (@BotFather)", s.tg_token, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field_st }, { move x => .TgTokenChanged(x) })
+                v.field("tg_ch", "Channel / Chat ID", s.tg_chat_id, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field_st }, { move x => .TgChatChanged(x) })
+                v.row("tg_btns", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("tg_det", if s.tg_detecting { "Detecting..." } else { "Auto-detect" }, btn_sec, .TgAutoDetect)
+                    v.button_styled("tg_go", "Link Owl Post", btn_pri, .TgConnect)
+                }
+            }
+        }
+
+        // Gringotts (Google Drive)
+        v.col("gd_box", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
+            v.text("t_gd", "Gringotts — Google Drive", title_st)
+            if s.gd_connected {
+                v.text("gd_ok", "Linked: ${s.gd_label}", ok_st)
+                v.row("gd_act", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("gd_sy", "Sync Gringotts", btn_pri, .GdSync)
+                    v.button_styled("gd_out", "Unlink", btn_del, .GdDisconnect)
+                }
+            } else {
+                v.text("gd_h", "Enter your Google Cloud Desktop OAuth Client ID & Secret (stored only in your local SQLite vault).", muted_st)
+                v.field("gd_id", "OAuth Client ID", s.gd_client_id, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field_st }, { move x => .GdClientIdChanged(x) })
+                v.field("gd_sec", "OAuth Client Secret", s.gd_client_secret, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field_st }, { move x => .GdClientSecretChanged(x) })
+                if s.gd_connecting {
+                    v.text("gd_wait", "Waiting for browser sign-in...", muted_st)
+                    v.button_styled("gd_can", "Cancel Sign-in", btn_sec, .GdCancelOAuth)
+                } else {
+                    v.button_styled("gd_go", "Sign in with Google", btn_pri, .GdStartOAuth)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_form_screen(s: MobileState, p: MobilePalette, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let muted_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.muted) })
+    let card_st = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(14.0) })
+    let field_st = v.style(ui.Style { bg: .Some(p.bg_top), border_w: 1.0, border: .Some(p.border), radius: 10.0, color: .Some(p.text), pad: ui.Insets.xy(10.0, 8.0) })
+    let btn_pri = v.style(ui.Style { bg: .Some(p.accent), color: .Some(p.accent_ink), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let btn_sec = v.style(ui.Style { bg: .Some(p.card_alt), color: .Some(p.text), border_w: 1.0, border: .Some(p.border), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+
+    match s.screen {
+        .NewFolder => {
+            v.row("nf_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+                v.text("h", "Conjure New Trunk", title_st)
+            }
+            v.col("nf_card", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                v.text("sub", "Target vault: ${tab_label(s.tab)}", muted_st)
+                v.field("nf_name", "Trunk name", s.input_name, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field_st }, { move x => .InputNameChanged(x) })
+                v.button_styled("nf_ok", "Conjure Trunk", btn_pri, .SubmitNewFolder)
+            }
+        }
+        .NewScroll => {
+            v.row("ns_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+                v.text("h", "Write & Upload Scroll", title_st)
+            }
+            v.col("ns_card", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                v.text("sub", "Uploads straight to ${tab_label(s.tab)}", muted_st)
+                v.field("ns_name", "File name (e.g. spell.md)", s.input_name, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field_st }, { move x => .InputNameChanged(x) })
+                v.field("ns_body", "Scroll contents...", s.input_body, ui.FieldSpec { h: .Fixed { pt: 110.0 }, style: field_st }, { move x => .InputBodyChanged(x) })
+                v.button_styled("ns_ok", "Create & Upload", btn_pri, .SubmitNewScroll)
+            }
+        }
+        .Rename => {
+            v.row("rn_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+                v.text("h", "Inscribe New Name", title_st)
+            }
+            v.col("rn_card", ui.Box { style: card_st, gap: 10.0 }) { mut v =>
+                v.field("rn_name", "New name", s.input_rename, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field_st }, { move x => .InputRenameChanged(x) })
+                v.button_styled("rn_ok", "Save Name", btn_pri, .SubmitRename)
+            }
+        }
+        .DevicePicker => {
+            v.row("dp_hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("back", "< Back", btn_sec, .BackToBrowser)
+                v.text("h", "Upload from Device", title_st)
+            }
+            v.text("dp_sub", "Tap any file from Download / Documents / Camera to upload to ${tab_label(s.tab)}.", muted_st)
+            v.scroll("dp_list", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                if s.device_files.is_empty() {
+                    v.col("dp_empty", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
+                        v.text("t", "No accessible files found yet.", title_st)
+                        v.text("m", "Allow Files/Media permission for Nimbus 2000 in Android Settings, or use + Scroll to create files directly.", muted_st)
+                    }
+                } else {
+                    for path in s.device_files {
+                        v.row("dp_${path}", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                            v.on_click(.UploadDeviceFile(path.clone()))
+                            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text("n", base_filename(path), title_st)
+                                v.text("p", path, muted_st)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn draw_mobile(s: MobileState, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let root_st = v.style(ui.Style {
+        bg: .Some(p.bg_top)
+        gradient: .Some(ui.Gradient { from: p.bg_top, to: p.bg_bottom, vertical: true })
+        pad: ui.Insets { left: 14.0, top: 42.0, right: 14.0, bottom: 18.0 }
+    })
+    let brand_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p.muted) })
+    let tab_on = v.style(ui.Style {
+        bg: .Some(p.accent)
+        color: .Some(p.accent_ink)
+        radius: 10.0
+        corners: .Rounded
+        pad: ui.Insets.xy(8.0, 9.0)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+    let tab_off = v.style(ui.Style {
+        bg: .Some(p.card)
+        color: .Some(p.muted)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 10.0
+        corners: .Rounded
+        pad: ui.Insets.xy(8.0, 9.0)
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    let toast_st = v.style(ui.Style {
+        bg: .Some(if s.toast_is_error { p.danger } else { p.card_alt })
+        border_w: 1.0
+        border: .Some(if s.toast_is_error { p.danger } else { p.border_bright })
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        color: .Some(if s.toast_is_error { ui.Color.from_rgb(0xffffffu32, 1.0) } else { p.text })
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        // Top Brand Bar
+        v.row("hdr", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if s.logo_ready {
+                v.image("logo", ui.Size { w: 38.0, h: 38.0 }, img_handle(IMG_LOGO_ID))
+            } else {
+                v.canvas("emblem", ui.Size { w: 36.0, h: 36.0 }) { mut c, _t =>
+                    paint_fallback_emblem(mut c, p.accent, p.tg)
+                }
+            }
+            v.col("brand_txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.text("title", "Nimbus 2000", brand_st)
+                let link_cnt: u64 = (if s.tg_connected { 1u64 } else { 0u64 }) + (if s.gd_connected { 1u64 } else { 0u64 })
+                v.text("sub", "Wizarding Vault • $link_cnt/2 linked", sub_st)
+            }
+            v.button_styled("links_btn", if s.screen is .Links { "Vault" } else { "Links" }, if s.screen is .Links { tab_on } else { tab_off }, if s.screen is .Links { .BackToBrowser } else { .OpenScreen(.Links) })
+            v.button_styled("theme", if s.dark { "Lumos" } else { "Nox" }, tab_off, .ToggleTheme)
+        }
+
+        // Main content area
+        match s.screen {
+            .Browser => draw_browser_screen(s, p, mut v)
+            .Detail => draw_detail_screen(s, p, mut v)
+            .Links => draw_links_screen(s, p, mut v)
+            _ => draw_form_screen(s, p, mut v)
+        }
+
+        // Toast notification bar
+        if !s.toast_text.is_empty() {
+            v.row("toast", ui.Box { style: toast_st, align: .Center, gap: 8.0 }) { mut v =>
+                v.on_click(.DismissToast)
+                v.text("t_txt", s.toast_text, toast_st)
+            }
+        }
+
+        // Bottom Navigation Bar
+        v.row("tabs", ui.Box { gap: 5.0 }) { mut v =>
+            v.button_styled("t_all", "Hall", if s.tab is .All { tab_on } else { tab_off }, .SelectTab(.All))
+            v.button_styled("t_tg", "Owls", if s.tab is .Telegram { tab_on } else { tab_off }, .SelectTab(.Telegram))
+            v.button_styled("t_gd", "Drive", if s.tab is .GDrive { tab_on } else { tab_off }, .SelectTab(.GDrive))
+            v.button_styled("t_loc", "Room", if s.tab is .Local { tab_on } else { tab_off }, .SelectTab(.Local))
+            v.button_styled("t_st", "Stars", if s.tab is .Starred { tab_on } else { tab_off }, .SelectTab(.Starred))
+        }
+    }
+}

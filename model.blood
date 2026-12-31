@@ -1,7 +1,7 @@
 namespace nimbus
 
 pub const APP_NAME: str = "Nimbus"
-pub const APP_VERSION: str = "0.2.2"
+pub const APP_VERSION: str = "0.3.0"
 pub const DB_FILENAME: str = "nimbus.db"
 pub const VAULT_DIR: str = "nimbus_vault"
 pub const TD_DB_DIR: str = "nimbus_tdlib/db"

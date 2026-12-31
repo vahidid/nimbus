@@ -1,0 +1,498 @@
+namespace nimbus_android
+
+pub const TG_BOT_CHUNK_BYTES: u64 = 18_874_368
+pub const GDRIVE_CHUNK_BYTES: u64 = 524_288
+pub const OAUTH_PORT: u16 = 47891
+pub const MAX_TEXT_PREVIEW: u64 = 8_192
+
+pub const IMG_LOGO_ID: u64 = 1u64
+pub const IMG_OWL_ID: u64 = 2u64
+pub const IMG_VAULT_ID: u64 = 3u64
+pub const IMG_BANNER_ID: u64 = 4u64
+pub const IMG_PREVIEW_ID: u64 = 5u64
+
+pub extern service AndroidBridge {
+    fn data_dir(mut out: [u8]) -> i64 = "nimbus_android_data_dir"
+    fn read_asset(name: [u8], mut out: [u8]) -> i64 = "nimbus_android_read_asset"
+    fn open_url(url: [u8]) -> i32 = "nimbus_android_open_url"
+    fn list_device_files(mut out: [u8]) -> i64 = "nimbus_android_list_device_files"
+    fn bg_start() -> i32 = "nimbus_android_bg_start"
+    fn bg_push_cmd(cmd: [u8]) -> i32 = "nimbus_android_bg_push_cmd"
+    fn bg_push_evt(evt: [u8]) -> i32 = "nimbus_android_bg_push_evt"
+    fn bg_pop_evt(mut out: [u8]) -> i64 = "nimbus_android_bg_pop_evt"
+    fn oauth_set_cancel(v: i32) = "nimbus_android_oauth_set_cancel"
+    fn oauth_is_cancelled() -> i32 = "nimbus_android_oauth_is_cancelled"
+}
+
+pub fn bridge_data_dir() -> str needs { AndroidBridge } {
+    let buf: Vec<u8> = Vec.filled(512, 0u8)
+    let n = AndroidBridge.data_dir(mut buf)
+    if n <= 0 {
+        return "/data/data/dev.nimbus.cloud/files"
+    }
+    std.text.from_utf8_lossy(buf[..n.to_u64()])
+}
+
+pub fn bridge_read_asset(path: str) -> Option<Vec<u8>> needs { AndroidBridge } {
+    let pbytes = std.bytes.of_str(path)
+    let empty: [u8; 0] = []
+    let probe = AndroidBridge.read_asset(pbytes.view_of(), mut empty)
+    if probe == 0 {
+        return .None
+    }
+    let need: u64 = if probe < 0 { (-probe).to_u64() } else { probe.to_u64() }
+    if need == 0 {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled(need, 0u8)
+    let got = AndroidBridge.read_asset(pbytes.view_of(), mut buf)
+    if got <= 0 {
+        return .None
+    }
+    .Some(buf[..got.to_u64()].to_vec())
+}
+
+pub fn bridge_open_url(url: str) -> bool needs { AndroidBridge } {
+    let ub = std.bytes.of_str(url)
+    AndroidBridge.open_url(ub.view_of()) == 0
+}
+
+pub fn bridge_list_device_files() -> Vec<str> needs { AndroidBridge } {
+    let buf: Vec<u8> = Vec.filled(16_384, 0u8)
+    let n = AndroidBridge.list_device_files(mut buf)
+    if n <= 0 {
+        return []
+    }
+    let txt = std.text.from_utf8_lossy(buf[..n.to_u64()])
+    let out: Vec<str> = []
+    for line in txt.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            out.push(trimmed.clone())
+        }
+    }
+    out
+}
+
+pub fn bridge_push_cmd(cmd: BgCmd) needs { AndroidBridge } {
+    let enc = std.json.encode(cmd)
+    let bs = std.bytes.of_str(enc)
+    let _ = AndroidBridge.bg_push_cmd(bs.view_of())
+}
+
+pub fn bridge_push_evt(evt: BgEvent) needs { AndroidBridge } {
+    let enc = std.json.encode(evt)
+    let bs = std.bytes.of_str(enc)
+    let _ = AndroidBridge.bg_push_evt(bs.view_of())
+}
+
+pub fn bridge_pop_evt() -> Option<BgEvent> needs { AndroidBridge } {
+    let probe_buf: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = AndroidBridge.bg_pop_evt(mut probe_buf)
+    if n == 0 {
+        return .None
+    }
+    let raw: str = if n < 0 {
+        let need = (-n).to_u64()
+        let big: Vec<u8> = Vec.filled(need, 0u8)
+        let got = AndroidBridge.bg_pop_evt(mut big)
+        if got <= 0 {
+            return .None
+        }
+        std.text.from_utf8_lossy(big[..got.to_u64()])
+    } else {
+        std.text.from_utf8_lossy(probe_buf[..n.to_u64()])
+    }
+    let decoded = std.json.decode<BgEvent>(raw) catch {
+        _ => return .None
+    }
+    .Some(decoded)
+}
+
+@derive(Copy, Eq)
+pub enum Tab {
+    All
+    Telegram
+    GDrive
+    Local
+    Starred
+}
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Browser
+    Detail
+    Links
+    NewFolder
+    NewScroll
+    DevicePicker
+    Rename
+}
+
+@derive(std.Json, Eq)
+pub struct FolderItem {
+    pub id: i64 = 0
+    pub provider: str = "local"
+    pub parent_id: i64 = 0
+    pub remote_id: str = ""
+    pub name: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct FileItem {
+    pub id: i64 = 0
+    pub provider: str = "local"
+    pub folder_id: i64 = 0
+    pub remote_id: str = ""
+    pub remote_chat_id: i64 = 0
+    pub remote_msg_id: i64 = 0
+    pub name: str = ""
+    pub mime: str = "application/octet-stream"
+    pub size_bytes: i64 = 0
+    pub local_path: str = ""
+    pub starred: bool = false
+    pub updated_at: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct StorageSummary {
+    pub tg_bytes: u64 = 0
+    pub tg_count: u64 = 0
+    pub gd_bytes: u64 = 0
+    pub gd_count: u64 = 0
+    pub gd_quota: u64 = 16_106_127_360
+    pub local_bytes: u64 = 0
+    pub local_count: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct TransferInfo {
+    pub active: bool = false
+    pub name: str = ""
+    pub provider: str = "local"
+    pub done_bytes: u64 = 0
+    pub total_bytes: u64 = 0
+    pub speed_bps: u64 = 0
+    pub eta_secs: u64 = 0
+    pub status: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct BgCmd {
+    pub kind: str = ""
+    pub provider: str = "all"
+    pub folder_id: i64 = 0
+    pub file_id: i64 = 0
+    pub text: str = ""
+    pub name: str = ""
+    pub body: str = ""
+    pub extra: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct BgEvent {
+    pub kind: str = ""
+    pub provider: str = "all"
+    pub folder_id: i64 = 0
+    pub file_id: i64 = 0
+    pub ok: bool = true
+    pub message: str = ""
+    pub preview_kind: str = ""
+    pub preview_title: str = ""
+    pub preview_body: str = ""
+    pub preview_path: str = ""
+    pub preview_w: u64 = 0
+    pub preview_h: u64 = 0
+    pub tg_connected: bool = false
+    pub tg_label: str = ""
+    pub tg_chat_id: str = ""
+    pub tg_detecting: bool = false
+    pub gd_connected: bool = false
+    pub gd_connecting: bool = false
+    pub gd_label: str = ""
+    pub open_url: str = ""
+    pub breadcrumbs: Vec<FolderItem> = []
+    pub folders: Vec<FolderItem> = []
+    pub files: Vec<FileItem> = []
+    pub summary: StorageSummary = StorageSummary {}
+    pub transfer: TransferInfo = TransferInfo {}
+    pub device_files: Vec<str> = []
+}
+
+@derive(Eq)
+pub enum Msg {
+    SelectTab(Tab)
+    ToggleTheme
+    OpenScreen(Screen)
+    BackToBrowser
+    OpenFolder(i64)
+    GoBreadcrumb(i64)
+    SelectFile(i64)
+    SearchChanged(str)
+    RefreshSync
+    LoadDeviceFiles
+    UploadDeviceFile(str)
+    ToggleStarSelected
+    DeleteSelected
+    RefreshPreview
+    OpenRename
+    SubmitRename
+    SubmitNewFolder
+    SubmitNewScroll
+    InputNameChanged(str)
+    InputBodyChanged(str)
+    InputRenameChanged(str)
+    TgTokenChanged(str)
+    TgChatChanged(str)
+    TgAutoDetect
+    TgConnect
+    TgDisconnect
+    GdClientIdChanged(str)
+    GdClientSecretChanged(str)
+    GdStartOAuth
+    GdCancelOAuth
+    GdSync
+    GdDisconnect
+    DismissToast
+}
+
+pub struct MobileState {
+    pub tab: Tab = .All
+    pub screen: Screen = .Browser
+    pub dark: bool = true
+    pub current_folder_id: i64 = 0
+    pub breadcrumbs: Vec<FolderItem> = []
+    pub folders: Vec<FolderItem> = []
+    pub files: Vec<FileItem> = []
+    pub selected_file_id: i64 = 0
+    pub search: str = ""
+    pub summary: StorageSummary = StorageSummary {}
+    pub transfer: TransferInfo = TransferInfo {}
+    pub preview_kind: str = "empty"
+    pub preview_title: str = ""
+    pub preview_body: str = ""
+    pub preview_has_img: bool = false
+    pub preview_img_w: u64 = 0
+    pub preview_img_h: u64 = 0
+    pub tg_token: str = ""
+    pub tg_chat_id: str = ""
+    pub tg_connected: bool = false
+    pub tg_label: str = "Not linked"
+    pub tg_detecting: bool = false
+    pub gd_client_id: str = ""
+    pub gd_client_secret: str = ""
+    pub gd_connected: bool = false
+    pub gd_connecting: bool = false
+    pub gd_label: str = "Not linked"
+    pub input_name: str = ""
+    pub input_body: str = ""
+    pub input_rename: str = ""
+    pub device_files: Vec<str> = []
+    pub toast_text: str = ""
+    pub toast_is_error: bool = false
+    pub toast_ticks: u64 = 0
+    pub logo_ready: bool = false
+    pub owl_ready: bool = false
+    pub vault_ready: bool = false
+    pub banner_ready: bool = false
+    pub pending_cmds: Vec<BgCmd> = []
+}
+
+pub fn tab_to_provider_key(t: Tab) -> str {
+    match t {
+        .All => "all"
+        .Telegram => "telegram"
+        .GDrive => "gdrive"
+        .Local => "local"
+        .Starred => "starred"
+    }
+}
+
+pub fn tab_upload_provider(t: Tab) -> str {
+    match t {
+        .Telegram => "telegram"
+        .GDrive => "gdrive"
+        _ => "local"
+    }
+}
+
+pub fn tab_label(t: Tab) -> str {
+    match t {
+        .All => "Great Hall"
+        .Telegram => "Owl Post"
+        .GDrive => "Gringotts"
+        .Local => "Room of Req."
+        .Starred => "Pensieve"
+    }
+}
+
+pub fn provider_display(key: str) -> str {
+    match key {
+        "telegram" => "Owl Post (Telegram)"
+        "gdrive" => "Gringotts (Drive)"
+        "local" => "Room of Req. (Local)"
+        _ => "Great Hall (All)"
+    }
+}
+
+pub fn short_provider_tag(key: str) -> str {
+    match key {
+        "telegram" => "OWL"
+        "gdrive" => "GRN"
+        "local" => "RoR"
+        _ => "ALL"
+    }
+}
+
+pub fn total_storage_bytes(s: StorageSummary) -> u64 {
+    s.tg_bytes + s.gd_bytes + s.local_bytes
+}
+
+pub fn find_selected_file(s: MobileState) -> Option<FileItem> {
+    if s.selected_file_id == 0 {
+        return .None
+    }
+    for f in s.files {
+        if f.id == s.selected_file_id {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    let kb = bytes / 1024
+    if kb < 1024 {
+        let rem = ((bytes % 1024) * 10) / 1024
+        if kb < 10 && rem > 0 {
+            return "$kb.$rem KB"
+        }
+        return "$kb KB"
+    }
+    let mb = kb / 1024
+    if mb < 1024 {
+        let rem = ((kb % 1024) * 10) / 1024
+        if mb < 100 {
+            return "$mb.$rem MB"
+        }
+        return "$mb MB"
+    }
+    let gb = mb / 1024
+    let rem = ((mb % 1024) * 10) / 1024
+    "$gb.$rem GB"
+}
+
+pub fn format_speed(bps: u64) -> str {
+    if bps == 0 {
+        return "0 B/s"
+    }
+    "${format_bytes(bps)}/s"
+}
+
+pub fn format_eta(secs: u64) -> str {
+    if secs == 0 {
+        return ""
+    }
+    if secs < 60 {
+        return "~${secs}s"
+    }
+    let m = secs / 60
+    let rem = secs % 60
+    if m < 60 {
+        return "~${m}m ${rem}s"
+    }
+    let h = m / 60
+    let rem_m = m % 60
+    "~${h}h ${rem_m}m"
+}
+
+pub fn compute_speed_and_eta(done: u64, total: u64, elapsed_ns: u64) -> (u64, u64) {
+    if done == 0 || elapsed_ns == 0 {
+        return (0, 0)
+    }
+    let elapsed_ms = elapsed_ns / 1_000_000
+    let safe_ms: u64 = if elapsed_ms == 0 { 1 } else { elapsed_ms }
+    let bps = (done * 1000) / safe_ms
+    if bps == 0 || total <= done {
+        return (bps, 0)
+    }
+    let remaining = total - done
+    let eta = (remaining + bps - 1) / bps
+    (bps, eta)
+}
+
+pub fn sanitize_name(raw: str) -> str {
+    let trimmed = raw.trim()
+    let out = ""
+    for i in 0..trimmed.len() {
+        let ch = trimmed.byte(i)
+        if ch == '/' || ch == '\\' || ch == 0 {
+            out.push("_")
+        } else {
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1)
+            b.push_byte(ch)
+            out.push(b.to_str() catch { std.Malformed { .. } => "_" })
+        }
+    }
+    let cleaned = out.replace("..", "_")
+    if cleaned.is_empty() { "untitled" } else { cleaned }
+}
+
+pub fn lower_ext(name: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            dot = .Some(i)
+        }
+    }
+    let .Some(ix) = dot else { return "" }
+    std.text.ascii_lower_str(name[(ix + 1)..].clone())
+}
+
+pub fn base_filename(path: str) -> str {
+    let slash: Option<u64> = .None
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        if ch == '/' || ch == '\\' {
+            slash = .Some(i)
+        }
+    }
+    let .Some(ix) = slash else { return path.clone() }
+    path[(ix + 1)..].clone()
+}
+
+pub fn detect_mime(name: str) -> str {
+    match lower_ext(name) {
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "webp" => "image/webp"
+        "gif" => "image/gif"
+        "bmp" => "image/bmp"
+        "pdf" => "application/pdf"
+        "md" | "markdown" => "text/markdown"
+        "txt" | "log" => "text/plain"
+        "json" | "toml" | "yaml" | "yml" | "blood" | "rs" | "py" | "js" | "ts" => "text/x-code"
+        "mp4" | "mov" | "mkv" => "video/mp4"
+        "mp3" | "wav" | "m4a" => "audio/mpeg"
+        "zip" | "tar" | "gz" => "application/zip"
+        _ => "application/octet-stream"
+    }
+}
+
+pub fn is_image_ext(name: str) -> bool {
+    match lower_ext(name) {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "qoi" | "tif" | "tiff" => true
+        _ => false
+    }
+}
+
+pub fn is_text_ext(name: str) -> bool {
+    match lower_ext(name) {
+        "txt" | "md" | "markdown" | "json" | "toml" | "yaml" | "yml" | "csv" | "log" | "xml" | "html" | "css" | "svg" => true
+        "blood" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "sh" | "sql" => true
+        _ => false
+    }
+}

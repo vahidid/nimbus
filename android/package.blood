@@ -1,12 +1,23 @@
 Package {
     name: "nimbus_android"
-    version: "0.2.1"
+    version: "0.3.0"
     entry: "nimbus_android.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.android", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
         symbols: [
@@ -14,6 +25,17 @@ Package {
             "blood_android_close",
             "blood_android_event",
             "blood_android_snapshot",
+            "nimbus_android_bg_exec",
+            "nimbus_android_data_dir",
+            "nimbus_android_read_asset",
+            "nimbus_android_open_url",
+            "nimbus_android_list_device_files",
+            "nimbus_android_bg_start",
+            "nimbus_android_bg_push_cmd",
+            "nimbus_android_bg_push_evt",
+            "nimbus_android_bg_pop_evt",
+            "nimbus_android_oauth_set_cancel",
+            "nimbus_android_oauth_is_cancelled",
         ]
         common: Link {
             c_sources: [
@@ -23,10 +45,11 @@ Package {
                 "staged_android/host/text_android.c",
                 "staged_android/host/text_atlas_android.c",
                 "staged_android/host/bootstrap_android.c",
+                "native/nimbus_android_bridge.c",
             ]
             include_dirs: ["staged_android", "."]
             c_flags: ["-std=c23"]
-            libs: ["android", "log", "m", "dl"]
+            libs: ["android", "log", "m", "dl", "pthread"]
         }
     }
 }

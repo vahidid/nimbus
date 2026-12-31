@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.3.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 BUILD="$ROOT/build/android"
 ANDROID_DIR="$ROOT/android"
 PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}"
 
-mkdir -p "$DIST" "$BUILD/lib/arm64-v8a" "$BUILD/res"
+mkdir -p "$DIST" "$BUILD/lib/arm64-v8a" "$BUILD/res" "$BUILD/apk_assets/art"
 
-if [ ! -f "$ANDROID_DIR/package.lock" ]; then
-  echo "==> Locking Blood dependencies for android/"
-  (cd "$ANDROID_DIR" && blood pkg lock)
-fi
-echo "==> Fetching Blood dependencies for android/"
-(cd "$ANDROID_DIR" && blood pkg fetch)
+echo "==> Locking & fetching Blood dependencies for android/"
+(cd "$ANDROID_DIR" && blood pkg lock && blood pkg fetch)
 
 UI_DIR=""
 UI_ANDROID_DIR=""
@@ -42,15 +38,33 @@ cp "$UI_DIR/mac/ui_types.h" "$ANDROID_DIR/mac/"
 cp "$UI_ANDROID_DIR/AndroidApp.h" "$ANDROID_DIR/staged_android/"
 cp -R "$UI_ANDROID_DIR/host" "$ANDROID_DIR/staged_android/"
 
+# Rename native_activity.c's ANativeActivity_onCreate so nimbus_android_bridge.c can wrap it cleanly.
+{
+  printf '#define ANativeActivity_onCreate nimbus_inner_ANativeActivity_onCreate\n'
+  cat "$ANDROID_DIR/staged_android/host/native_activity.c"
+} > "$ANDROID_DIR/staged_android/host/native_activity.c.tmp"
+mv "$ANDROID_DIR/staged_android/host/native_activity.c.tmp" "$ANDROID_DIR/staged_android/host/native_activity.c"
+
 echo "==> Building libnimbus.so (android-arm64)"
 (cd "$ANDROID_DIR" && blood build nimbus_android.main --emit cdylib --target android-arm64 -o "$BUILD/lib/arm64-v8a/libnimbus.so")
 
-echo "==> Preparing Android resources"
-rm -rf "$BUILD/res" && mkdir -p "$BUILD/res"
+NDK_NM="$(find "${ANDROID_NDK_HOME:-/nonexistent}" -name llvm-nm 2>/dev/null | head -n1 || true)"
+if [ -n "$NDK_NM" ]; then
+  echo "==> Checking exported symbols in libnimbus.so"
+  "$NDK_NM" -D --defined-only "$BUILD/lib/arm64-v8a/libnimbus.so" | grep -E "ANativeActivity_onCreate|blood_android_|nimbus_android_bg_exec" || true
+fi
+
+echo "==> Preparing Android resources and Harry Potter APK assets"
+rm -rf "$BUILD/res" "$BUILD/apk_assets"
+mkdir -p "$BUILD/res" "$BUILD/apk_assets/art"
 for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
   mkdir -p "$BUILD/res/mipmap-$d"
   cp "$ROOT/assets/android/mipmap-$d/ic_launcher.png" "$BUILD/res/mipmap-$d/ic_launcher.png"
 done
+cp "$ROOT/assets/logo.png" "$BUILD/apk_assets/logo.png"
+if [ -d "$ROOT/assets/art" ]; then
+  cp "$ROOT/assets/art/"*.png "$BUILD/apk_assets/art/"
+fi
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 if [ -z "$SDK_ROOT" ]; then
@@ -60,13 +74,16 @@ fi
 BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n1)"
 PLATFORM_JAR="$(ls -d "$SDK_ROOT"/platforms/android-* | sort -V | tail -n1)/android.jar"
 
-sed "s/android:versionName=\"0.1.0\"/android:versionName=\"$VERSION\"/" "$ANDROID_DIR/AndroidManifest.xml" > "$BUILD/AndroidManifest.xml"
+VER_CODE="$(echo "$VERSION" | awk -F. '{printf "%d", ($1 * 10000) + ($2 * 100) + $3}')"
+[ "$VER_CODE" -gt 0 ] 2>/dev/null || VER_CODE=3
+sed -E "s/android:versionName=\"[^\"]+\"/android:versionName=\"$VERSION\"/; s/android:versionCode=\"[^\"]+\"/android:versionCode=\"$VER_CODE\"/" "$ANDROID_DIR/AndroidManifest.xml" > "$BUILD/AndroidManifest.xml"
 
 "$BUILD_TOOLS/aapt2" compile --dir "$BUILD/res" -o "$BUILD/res.zip"
 "$BUILD_TOOLS/aapt2" link \
   -o "$BUILD/nimbus-unsigned.apk" \
   -I "$PLATFORM_JAR" \
   --manifest "$BUILD/AndroidManifest.xml" \
+  -A "$BUILD/apk_assets" \
   "$BUILD/res.zip" \
   --auto-add-overlay
 

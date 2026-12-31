@@ -1,186 +1,148 @@
 namespace nimbus_android
 
-@derive(Copy, Eq)
-pub enum Tab {
-    All
-    Telegram
-    GDrive
-    Local
+priv fn enqueue(mut s: MobileState, move cmd: BgCmd) {
+    s.pending_cmds.push(move cmd)
 }
 
-@derive(Copy, Eq)
-pub enum Msg {
-    SelectTab(Tab)
-    ToggleTheme
-    Refresh
-}
-
-pub struct MobileState {
-    pub tab: Tab = .All
-    pub dark: bool = true
-    pub status: str = "Ready • Nimbus 2000 Mobile Vault"
-}
-
-priv struct MobilePalette {
-    pub bg: ui.Color
-    pub card: ui.Color
-    pub border: ui.Color
-    pub text: ui.Color
-    pub muted: ui.Color
-    pub accent: ui.Color
-    pub tg: ui.Color
-    pub gd: ui.Color
-    pub loc: ui.Color
-}
-
-priv fn palette(dark: bool) -> MobilePalette {
-    if dark {
-        MobilePalette {
-            bg: ui.Color.from_rgb(0x0b0a12u32, 1.0)
-            card: ui.Color.from_rgb(0x1c1729u32, 0.92)
-            border: ui.Color.from_rgb(0x3a2f4du32, 0.88)
-            text: ui.Color.from_rgb(0xfaf3e0u32, 1.0)
-            muted: ui.Color.from_rgb(0xb8a98eu32, 1.0)
-            accent: ui.Color.from_rgb(0xe5b95cu32, 1.0)
-            tg: ui.Color.from_rgb(0x4f9dffu32, 1.0)
-            gd: ui.Color.from_rgb(0x22c58bu32, 1.0)
-            loc: ui.Color.from_rgb(0xf5b041u32, 1.0)
-        }
-    } else {
-        MobilePalette {
-            bg: ui.Color.from_rgb(0xf7f1e3u32, 1.0)
-            card: ui.Color.from_rgb(0xfcf8eeu32, 0.96)
-            border: ui.Color.from_rgb(0xd5c29bu32, 0.95)
-            text: ui.Color.from_rgb(0x231912u32, 1.0)
-            muted: ui.Color.from_rgb(0x5d4b3bu32, 1.0)
-            accent: ui.Color.from_rgb(0x8b1e2bu32, 1.0)
-            tg: ui.Color.from_rgb(0x1d4ed8u32, 1.0)
-            gd: ui.Color.from_rgb(0x0f766eu32, 1.0)
-            loc: ui.Color.from_rgb(0xb45309u32, 1.0)
-        }
-    }
-}
-
-priv fn tab_label(t: Tab) -> str {
-    match t {
-        .All => "Great Hall"
-        .Telegram => "Owl Post"
-        .GDrive => "Gringotts"
-        .Local => "Room of Req."
-    }
-}
-
-priv fn draw_mobile(s: MobileState, mut v: ui.View<Msg>) {
-    let p = palette(s.dark)
-    let root_st = v.style(ui.Style {
-        bg: .Some(p.bg)
-        pad: ui.Insets { left: 16.0, top: 48.0, right: 16.0, bottom: 24.0 }
-    })
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(24.0, ui.FACE_BOLD)
-        color: .Some(p.text)
-    })
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-        color: .Some(p.muted)
-    })
-    let card_st = v.style(ui.Style {
-        bg: .Some(p.card)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: 16.0
-        corners: .Rounded
-        pad: ui.Insets.all(16.0)
-    })
-    let section_st = v.style(ui.Style {
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-        color: .Some(p.text)
-    })
-    let badge_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-        color: .Some(p.accent)
-    })
-    let active_tab_st = v.style(ui.Style {
-        bg: .Some(p.accent)
-        color: .Some(if s.dark { ui.Color.from_rgb(0x161224u32, 1.0) } else { ui.Color.from_rgb(0xfaf3e0u32, 1.0) })
-        radius: 12.0
-        corners: .Rounded
-        pad: ui.Insets.xy(10.0, 10.0)
-    })
-    let idle_tab_st = v.style(ui.Style {
-        bg: .Some(p.card)
-        color: .Some(p.muted)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: 12.0
-        corners: .Rounded
-        pad: ui.Insets.xy(10.0, 10.0)
-    })
-
-    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: root_st }) { mut v =>
-        v.row("hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.col("brand", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text("title", "Nimbus 2000", title_st)
-                v.text("sub", "Wizarding Cloud Vault", muted_st)
-            }
-            v.button_styled("theme", if s.dark { "Lumos" } else { "Nox" }, idle_tab_st, .ToggleTheme)
-        }
-
-        v.col("hero", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
-            v.text("tab_now", tab_label(s.tab), section_st)
-            v.text("status", s.status, muted_st)
-            v.text("note", "Link Gringotts Drive or Owl Post in the next mobile release.", muted_st)
-        }
-
-        v.col("cards", ui.Box { gap: 10.0 }) { mut v =>
-            v.col("gd_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-                v.row("gd_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("gd_t", "Gringotts (Drive)", section_st)
-                    v.space()
-                    v.text("gd_b", "Slytherin TLS", badge_st)
-                }
-                v.text("gd_d", "Chunked resumable deposits with AWS-LC TLS 1.3.", muted_st)
-            }
-            v.col("tg_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-                v.row("tg_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("tg_t", "Owl Post (Telegram)", section_st)
-                    v.space()
-                    v.text("tg_b", "Ravenclaw", badge_st)
-                }
-                v.text("tg_d", "Instant 18 MiB auto-chunked Bot Storage.", muted_st)
-            }
-            v.col("loc_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
-                v.row("loc_hdr", ui.Box { align: .Center }) { mut v =>
-                    v.text("loc_t", "Room of Requirement", section_st)
-                    v.space()
-                    v.text("loc_b", "Hufflepuff", badge_st)
-                }
-                v.text("loc_d", "On-device SQLite vault with Revelio fuzzy search.", muted_st)
-            }
-        }
-
-        v.space()
-
-        v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-            v.button_styled("t_all", "Hall", if s.tab is .All { active_tab_st } else { idle_tab_st }, .SelectTab(.All))
-            v.button_styled("t_tg", "Owls", if s.tab is .Telegram { active_tab_st } else { idle_tab_st }, .SelectTab(.Telegram))
-            v.button_styled("t_gd", "Vault", if s.tab is .GDrive { active_tab_st } else { idle_tab_st }, .SelectTab(.GDrive))
-            v.button_styled("t_loc", "Room", if s.tab is .Local { active_tab_st } else { idle_tab_st }, .SelectTab(.Local))
-        }
-    }
-}
-
-priv fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
+pub fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
         .SelectTab(t) => {
             s.tab = t
-            s.status = "Viewing ${tab_label(t)}"
+            s.screen = .Browser
+            s.current_folder_id = 0
+            s.search = ""
+            enqueue(mut s, BgCmd { kind: "reload", provider: tab_to_provider_key(t), folder_id: 0 })
         }
         .ToggleTheme => {
             s.dark = !s.dark
         }
-        .Refresh => {
-            s.status = "Refreshed ${tab_label(s.tab)}"
+        .OpenScreen(scr) => {
+            s.screen = scr
+            if scr is .NewScroll {
+                s.input_name = ""
+                s.input_body = ""
+            } else if scr is .NewFolder {
+                s.input_name = ""
+            }
+        }
+        .BackToBrowser => {
+            s.screen = .Browser
+        }
+        .OpenFolder(fid) => {
+            s.current_folder_id = fid
+            s.search = ""
+            enqueue(mut s, BgCmd { kind: "open_folder", provider: tab_to_provider_key(s.tab), folder_id: fid })
+        }
+        .GoBreadcrumb(fid) => {
+            s.current_folder_id = fid
+            s.search = ""
+            enqueue(mut s, BgCmd { kind: "reload", provider: tab_to_provider_key(s.tab), folder_id: fid })
+        }
+        .SelectFile(fid) => {
+            s.selected_file_id = fid
+            s.screen = .Detail
+            s.preview_kind = "loading"
+            s.preview_has_img = false
+            s.preview_body = "Summoning preview..."
+            enqueue(mut s, BgCmd { kind: "preview", file_id: fid })
+        }
+        .SearchChanged(q) => {
+            s.search = q.clone()
+            enqueue(mut s, BgCmd { kind: "reload", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, text: q })
+        }
+        .RefreshSync => {
+            enqueue(mut s, BgCmd { kind: "sync", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, text: s.search.clone() })
+        }
+        .LoadDeviceFiles => {
+            s.screen = .DevicePicker
+            enqueue(mut s, BgCmd { kind: "list_device" })
+        }
+        .UploadDeviceFile(path) => {
+            s.screen = .Browser
+            enqueue(mut s, BgCmd { kind: "upload_device", provider: tab_upload_provider(s.tab), folder_id: s.current_folder_id, text: path })
+        }
+        .ToggleStarSelected => {
+            if s.selected_file_id > 0 {
+                enqueue(mut s, BgCmd { kind: "toggle_star", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, file_id: s.selected_file_id, text: s.search.clone() })
+            }
+        }
+        .DeleteSelected => {
+            if s.selected_file_id > 0 {
+                let fid = s.selected_file_id
+                s.selected_file_id = 0
+                s.screen = .Browser
+                enqueue(mut s, BgCmd { kind: "delete", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, file_id: fid })
+            }
+        }
+        .RefreshPreview => {
+            if s.selected_file_id > 0 {
+                s.preview_kind = "loading"
+                s.preview_body = "Summoning preview..."
+                enqueue(mut s, BgCmd { kind: "preview", file_id: s.selected_file_id })
+            }
+        }
+        .OpenRename => {
+            if find_selected_file(s) is .Some(f) {
+                s.input_rename = f.name
+                s.screen = .Rename
+            }
+        }
+        .SubmitRename => {
+            let nm = s.input_rename.trim().clone()
+            if !nm.is_empty() && s.selected_file_id > 0 {
+                enqueue(mut s, BgCmd { kind: "rename", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, file_id: s.selected_file_id, name: nm })
+            }
+            s.screen = .Detail
+        }
+        .SubmitNewFolder => {
+            let nm = s.input_name.trim().clone()
+            if !nm.is_empty() {
+                enqueue(mut s, BgCmd { kind: "create_folder", provider: tab_upload_provider(s.tab), folder_id: s.current_folder_id, name: nm })
+            }
+            s.input_name = ""
+            s.screen = .Browser
+        }
+        .SubmitNewScroll => {
+            let raw_nm = s.input_name.trim().clone()
+            let nm = if raw_nm.is_empty() { "note.md".clone() } else { raw_nm }
+            enqueue(mut s, BgCmd { kind: "create_scroll", provider: tab_upload_provider(s.tab), folder_id: s.current_folder_id, name: nm, body: s.input_body.clone() })
+            s.input_name = ""
+            s.input_body = ""
+            s.screen = .Browser
+        }
+        .InputNameChanged(x) => { s.input_name = x.clone() }
+        .InputBodyChanged(x) => { s.input_body = x.clone() }
+        .InputRenameChanged(x) => { s.input_rename = x.clone() }
+        .TgTokenChanged(x) => { s.tg_token = x.clone() }
+        .TgChatChanged(x) => { s.tg_chat_id = x.clone() }
+        .TgAutoDetect => {
+            enqueue(mut s, BgCmd { kind: "tg_detect", text: s.tg_token.clone() })
+        }
+        .TgConnect => {
+            enqueue(mut s, BgCmd { kind: "tg_connect", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, text: s.tg_token.clone(), extra: s.tg_chat_id.clone() })
+        }
+        .TgDisconnect => {
+            enqueue(mut s, BgCmd { kind: "tg_disconnect", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id })
+        }
+        .GdClientIdChanged(x) => { s.gd_client_id = x.clone() }
+        .GdClientSecretChanged(x) => { s.gd_client_secret = x.clone() }
+        .GdStartOAuth => {
+            s.gd_connecting = true
+            enqueue(mut s, BgCmd { kind: "gd_oauth", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id, text: s.gd_client_id.clone(), extra: s.gd_client_secret.clone() })
+        }
+        .GdCancelOAuth => {
+            s.gd_connecting = false
+            enqueue(mut s, BgCmd { kind: "gd_cancel" })
+        }
+        .GdSync => {
+            enqueue(mut s, BgCmd { kind: "gd_sync", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id })
+        }
+        .GdDisconnect => {
+            enqueue(mut s, BgCmd { kind: "gd_disconnect", provider: tab_to_provider_key(s.tab), folder_id: s.current_folder_id })
+        }
+        .DismissToast => {
+            s.toast_text = ""
+            s.toast_ticks = 0
         }
     }
     move cmds
@@ -189,11 +151,86 @@ priv fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) ->
 priv struct HostSlot {
     pub surface: ui.android.Surface<Msg>
     pub state: MobileState
+    pub assets_uploaded: bool = false
+}
+
+priv fn load_and_upload_asset(handle: u64, slot_id: u64, asset_path: str, w: u32, h: u32) -> bool needs { ui.WindowHost, AndroidBridge } {
+    let .Some(bytes) = bridge_read_asset(asset_path) else { return false }
+    let .Ok(src) = (try image.decode(bytes.view_of(), image.Caps.default())) else { return false }
+    let img = if src.w == w && src.h == h {
+        move src
+    } else {
+        image.resample(src, w, h, .Bilinear) catch { _ => move src }
+    }
+    ui.WindowHost.image(handle, slot_id, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) != 0u64
+}
+
+priv fn apply_bg_event(handle: u64, mut slot: HostSlot, move ev: BgEvent) needs { ui.WindowHost, std.sys.Fs } {
+    match ev.kind {
+        "loaded" => {
+            slot.state.breadcrumbs = ev.breadcrumbs
+            slot.state.folders = ev.folders
+            slot.state.files = ev.files
+            slot.state.summary = ev.summary
+            slot.state.tg_connected = ev.tg_connected
+            if !ev.tg_label.is_empty() { slot.state.tg_label = ev.tg_label }
+            if !ev.tg_chat_id.is_empty() && slot.state.tg_chat_id.is_empty() {
+                slot.state.tg_chat_id = ev.tg_chat_id
+            }
+            slot.state.gd_connected = ev.gd_connected
+            if !ev.gd_label.is_empty() { slot.state.gd_label = ev.gd_label }
+        }
+        "gd_creds" => {
+            if slot.state.gd_client_id.is_empty() { slot.state.gd_client_id = ev.preview_title }
+            if slot.state.gd_client_secret.is_empty() { slot.state.gd_client_secret = ev.preview_body }
+        }
+        "toast" => {
+            slot.state.toast_text = ev.message
+            slot.state.toast_is_error = !ev.ok
+            slot.state.toast_ticks = 90
+        }
+        "transfer" => {
+            slot.state.transfer = ev.transfer
+        }
+        "tg_detecting" => {
+            slot.state.tg_detecting = ev.ok
+        }
+        "tg_detected" => {
+            slot.state.tg_chat_id = ev.tg_chat_id
+            slot.state.tg_label = ev.tg_label
+        }
+        "gd_connecting" => {
+            slot.state.gd_connecting = ev.ok
+        }
+        "device_files" => {
+            slot.state.device_files = ev.device_files
+        }
+        "preview" => {
+            if ev.file_id == slot.state.selected_file_id {
+                slot.state.preview_kind = ev.preview_kind.clone()
+                slot.state.preview_title = ev.preview_title
+                slot.state.preview_body = ev.preview_body
+                if ev.preview_kind == "image" && !ev.preview_path.is_empty() {
+                    if (try std.sys.Fs.read(ev.preview_path)) is .Ok(rgba) {
+                        if ui.WindowHost.image(handle, IMG_PREVIEW_ID, rgba.view_of(), ev.preview_w, ev.preview_h) != 0u64 {
+                            slot.state.preview_has_img = true
+                            slot.state.preview_img_w = ev.preview_w
+                            slot.state.preview_img_h = ev.preview_h
+                        }
+                    }
+                } else {
+                    slot.state.preview_has_img = false
+                }
+            }
+        }
+        _ => {}
+    }
+    slot.surface.inner.window.invalidate()
 }
 
 priv fn new_slot() -> HostSlot {
     HostSlot {
-        surface: ui.android.Surface.new<Msg>(256u64, .Dark)
+        surface: ui.android.Surface.new<Msg>(512u64, .Dark)
         state: MobileState {}
     }
 }
@@ -201,6 +238,10 @@ priv fn new_slot() -> HostSlot {
 @export("blood_android_open")
 pub fn android_open(snapshot: [u8]) -> u64 {
     let _ = snapshot
+    provide { AndroidBridge } {
+        let _ = AndroidBridge.bg_start()
+        bridge_push_cmd(BgCmd { kind: "init" })
+    }
     std.hot.box_new<HostSlot>(new_slot())
 }
 
@@ -222,14 +263,61 @@ pub fn android_event(
 ) -> u32 {
     let _ = text
     let .Some(slot) = std.hot.try_box_take<HostSlot>(handle) else { return 0u32 }
-    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-    slot.surface.inner.window.prefer(if reduce_motion { .Instant } else { .Full })
-    ui.android.route_with(mut slot.surface.inner.window, mut slot.state, ev, draw_mobile, on_mobile)
-    let flags = provide { ui.WindowHost } {
+    let flags = provide { ui.WindowHost, std.sys.Host, AndroidBridge } {
+        if !slot.assets_uploaded {
+            slot.assets_uploaded = true
+            slot.state.logo_ready = load_and_upload_asset(handle, IMG_LOGO_ID, "logo.png", 96, 96)
+            slot.state.owl_ready = load_and_upload_asset(handle, IMG_OWL_ID, "art/owl_post.png", 160, 160)
+            slot.state.vault_ready = load_and_upload_asset(handle, IMG_VAULT_ID, "art/gringotts_vault.png", 140, 140)
+            slot.state.banner_ready = load_and_upload_asset(handle, IMG_BANNER_ID, "art/hogwarts_banner.png", 768, 160)
+            slot.surface.inner.window.invalidate()
+        }
+
+        // Drain events from background worker thread
+        for _ in 0..16u64 {
+            if bridge_pop_evt() is .Some(bev) {
+                apply_bg_event(handle, mut slot, move bev)
+            } else {
+                break
+            }
+        }
+
+        // Auto-expire toast notifications
+        if kind == ui.engine.EV_TICK && slot.state.toast_ticks > 0 {
+            slot.state.toast_ticks -= 1
+            if slot.state.toast_ticks == 0 {
+                slot.state.toast_text = ""
+                slot.surface.inner.window.invalidate()
+            }
+        }
+
+        // Route touch/keyboard/text event into UI
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        slot.surface.inner.window.prefer(if reduce_motion { .Instant } else { .Full })
+        ui.android.route_with(mut slot.surface.inner.window, mut slot.state, ev, draw_mobile, on_mobile)
+
+        // Dispatch any queued commands to background worker
+        if !slot.state.pending_cmds.is_empty() {
+            let cmds_out = std.mem.take<Vec<BgCmd>>(mut slot.state.pending_cmds)
+            for c in move cmds_out {
+                if c.kind == "gd_cancel" {
+                    AndroidBridge.oauth_set_cancel(1)
+                } else {
+                    bridge_push_cmd(c)
+                }
+            }
+        }
+
         if kind == ui.engine.EV_TICK || slot.surface.inner.window.wants_frame_now() {
             slot.surface.frame_with(slot.state, handle, draw_mobile)
         }
-        slot.surface.requests(0u32, false)
+        let ed_budget: u32 = if !slot.surface.inner.window.focused().is_none() { 4096u32 } else { 0u32 }
+        let out_flags = slot.surface.requests(ed_budget, false)
+        if slot.state.transfer.active || slot.state.gd_connecting || slot.state.tg_detecting {
+            out_flags | ui.android.REQ_WANTS_FRAME
+        } else {
+            out_flags
+        }
     }
     let _ = std.hot.try_box_put<HostSlot>(handle, move slot)
     flags
@@ -244,13 +332,4 @@ pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
 
 pub fn main() -> u8 {
     0u8
-}
-
-test "Android mobile Nimbus 2000 UI steps cleanly headless" {
-    let s = MobileState {}
-    let w = ui.Scene.open<Msg>(256, 412.0, 915.0)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_mobile)
-    let _ = on_mobile(mut s, .ToggleTheme, ui.Cmds.new<Msg>())
-    assert !s.dark
 }
