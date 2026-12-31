@@ -228,7 +228,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [meta, build-macos, build-linux, build-windows, build-android]
-    if: always() && needs.build-macos.result == 'success'
+    if: always() && needs.meta.result == 'success' && (needs.build-macos.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download build artifacts
