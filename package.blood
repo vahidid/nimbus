@@ -27,8 +27,13 @@ Package {
         symbols: ["nimbus_td_create", "nimbus_td_send", "nimbus_td_receive", "nimbus_td_execute"]
         macos: Link {
             c_sources: ["native/td_shim.c"]
-            libs: ["tdjson"]
-            ld_flags: ["-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib"]
+        }
+        linux: Link {
+            c_sources: ["native/td_shim.c"]
+            libs: ["dl"]
+        }
+        windows: Link {
+            c_sources: ["native/td_shim.c"]
         }
     }
 }

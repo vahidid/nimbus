@@ -1,0 +1,39 @@
+Package {
+    name: "nimbus_android"
+    version: "0.1.0"
+    entry: "nimbus_android.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+        ]
+        common: Link {
+            c_sources: [
+                "staged_android/host/native_activity.c",
+                "staged_android/host/vulkan_android.c",
+                "staged_android/host/vulkan_text_android.c",
+                "staged_android/host/text_android.c",
+                "staged_android/host/text_atlas_android.c",
+                "staged_android/host/bootstrap_android.c",
+            ]
+            include_dirs: ["staged_android"]
+            c_flags: ["-std=c23"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    }
+}

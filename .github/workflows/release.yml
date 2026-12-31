@@ -1,0 +1,252 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.28"
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - id: v
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ver="${{ inputs.version }}"
+          else
+            ver="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build macOS (DMG & Zip)
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          mkdir -p "$HOME/.local/blood"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          tar -xzf "/tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Check, Test & Build
+        run: |
+          set -euo pipefail
+          blood check
+          blood test
+          blood build -o ./nimbus
+
+      - name: Package .app, .dmg & .zip
+        run: bash packaging/package_macos.sh "${{ needs.meta.outputs.version }}" ./nimbus
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.zip
+
+  build-linux:
+    name: Build Linux (deb & tar.gz)
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang, LLD & desktop dev libs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config dpkg-dev curl unzip \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig1-dev libdbus-1-dev
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          mkdir -p "$HOME/.local/blood"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          tar -xzf "/tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Fetch wgpu-native (optional GPU backend)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          WGPU_URL="$(curl -fsSL https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest | grep -oE 'https://[^"]+linux-x86_64-release\.zip' | head -n1 || true)"
+          if [ -n "$WGPU_URL" ]; then
+            mkdir -p "$HOME/.local/wgpu-native"
+            curl -fsSL "$WGPU_URL" -o /tmp/wgpu.zip
+            unzip -q -o /tmp/wgpu.zip -d "$HOME/.local/wgpu-native"
+            cat > "$HOME/.local/bin/wgpu-clang" <<'WRAP'
+          #!/bin/sh
+          prefix="$HOME/.local/wgpu-native"
+          exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+          WRAP
+            mkdir -p "$HOME/.local/bin"
+            chmod +x "$HOME/.local/bin/wgpu-clang"
+            echo "BLOOD_CC=$HOME/.local/bin/wgpu-clang" >> "$GITHUB_ENV"
+          fi
+
+      - name: Check, Test & Build
+        run: |
+          set -euo pipefail
+          blood check
+          blood test
+          blood build -o ./nimbus
+
+      - name: Package .deb & .tar.gz
+        run: bash packaging/package_linux.sh "${{ needs.meta.outputs.version }}" ./nimbus
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-linux-x86_64
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+
+  build-windows:
+    name: Build Windows (setup.exe & zip)
+    needs: meta
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} & Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "$env:TEMP\blood.zip"
+          $dest = "$env:LOCALAPPDATA\Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          if (Test-Path "$dest\bin\blood.exe") {
+            "$dest\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          choco install innosetup --no-progress -y | Out-Null
+
+      - name: Build nimbus.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood --version
+          blood check
+          blood build -o .\nimbus.exe
+
+      - name: Package setup.exe & portable .zip
+        shell: pwsh
+        run: .\packaging\package_windows.ps1 -Version "${{ needs.meta.outputs.version }}" -Binary .\nimbus.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-windows-x86_64
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  build-android:
+    name: Build Android (arm64 APK)
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & zip
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld zip unzip
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          mkdir -p "$HOME/.local/blood"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          tar -xzf "/tmp/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Setup Android SDK/NDK env
+        run: |
+          set -euo pipefail
+          NDK="$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$NDK" ]; then
+            echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+            echo "Using NDK: $NDK"
+          fi
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+
+      - name: Build & sign Android APK
+        run: bash packaging/build_android.sh "${{ needs.meta.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbus-android-arm64
+          path: dist/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [meta, build-macos, build-linux, build-windows, build-android]
+    if: always() && needs.build-macos.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release ${{ needs.meta.outputs.tag }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: "Nimbus ${{ needs.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: release-assets/*

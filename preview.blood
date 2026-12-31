@@ -128,23 +128,115 @@ pub fn build_preview(file: FileItem) -> DecodedPreview needs { std.sys.Fs } {
     }
 }
 
-pub fn open_quicklook(path: str) -> bool needs { std.sys.Process } {
-    if path.is_empty() {
+pub fn open_external(target: str) -> bool needs { std.sys.Process } {
+    if target.is_empty() {
         return false
     }
-    let cmd = std.sys.Command {
-        program: "open"
-        args: [path.clone()]
-        cwd: ""
-        stdout: .Null
-        stderr: .Null
-        timeout_ns: 0
+    let cmd = match std.os.target() {
+        .MacOs => std.sys.Command {
+            program: "open"
+            args: [target.clone()]
+            cwd: ""
+            stdout: .Null
+            stderr: .Null
+            timeout_ns: 0
+        }
+        .Linux => std.sys.Command {
+            program: "xdg-open"
+            args: [target.clone()]
+            cwd: ""
+            stdout: .Null
+            stderr: .Null
+            timeout_ns: 0
+        }
+        .Windows => std.sys.Command.win_shell("cmd.exe", "start \"\" \"$target\"")
+        .Wasm => return false
     }
     let _ = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => return false
         std.sys.Nonzero { .. } => return false
     }
     true
+}
+
+pub fn open_quicklook(path: str) -> bool needs { std.sys.Process } {
+    open_external(path)
+}
+
+pub fn pick_files_linux_fallback() -> Vec<str> needs { std.sys.Process } {
+    let z = std.sys.Command {
+        program: "zenity"
+        args: ["--file-selection", "--multiple", "--separator=\n", "--title=Upload to Nimbus"]
+        cwd: ""
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let z_out: Option<std.sys.Output> = try std.sys.Process.run(z)
+    if z_out is .Some(out) {
+        let items: Vec<str> = []
+        for line in out.stdout.lines() {
+            let trimmed = line.trim()
+            if !trimmed.is_empty() {
+                items.push(trimmed.clone())
+            }
+        }
+        return items
+    }
+    let k = std.sys.Command {
+        program: "kdialog"
+        args: ["--getopenfilename", "--multiple", "--separate-output", "--title", "Upload to Nimbus"]
+        cwd: ""
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let k_out: Option<std.sys.Output> = try std.sys.Process.run(k)
+    if k_out is .Some(out) {
+        let items: Vec<str> = []
+        for line in out.stdout.lines() {
+            let trimmed = line.trim()
+            if !trimmed.is_empty() {
+                items.push(trimmed.clone())
+            }
+        }
+        return items
+    }
+    []
+}
+
+pub fn save_file_linux_fallback(default_name: str) -> Option<str> needs { std.sys.Process } {
+    let z = std.sys.Command {
+        program: "zenity"
+        args: ["--file-selection", "--save", "--confirm-overwrite", "--filename=$default_name", "--title=Save Copy"]
+        cwd: ""
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let z_out: Option<std.sys.Output> = try std.sys.Process.run(z)
+    if z_out is .Some(out) {
+        let trimmed = out.stdout.trim()
+        if !trimmed.is_empty() {
+            return .Some(trimmed.clone())
+        }
+    }
+    let k = std.sys.Command {
+        program: "kdialog"
+        args: ["--getsavefilename", default_name.clone(), "--title", "Save Copy"]
+        cwd: ""
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let k_out: Option<std.sys.Output> = try std.sys.Process.run(k)
+    if k_out is .Some(out) {
+        let trimmed = out.stdout.trim()
+        if !trimmed.is_empty() {
+            return .Some(trimmed.clone())
+        }
+    }
+    .None
 }
 
 pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Fs } {
@@ -169,17 +261,5 @@ pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys
 }
 
 pub fn open_in_finder(url: str) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.Command {
-        program: "open"
-        args: [url.clone()]
-        cwd: ""
-        stdout: .Null
-        stderr: .Null
-        timeout_ns: 0
-    }
-    let _ = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => return false
-        std.sys.Nonzero { .. } => return false
-    }
-    true
+    open_external(url)
 }

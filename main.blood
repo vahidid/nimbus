@@ -173,6 +173,7 @@ priv fn td_pump_worker(
 }
 
 priv fn oauth_worker(
+    data_dir: str,
     oauth_ch: std.sync.Channel<u8>,
     cancel_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     gd_client_id: str,
@@ -191,6 +192,11 @@ priv fn oauth_worker(
         let csec = gd_client_secret.clone()
         if cid.is_empty() || csec.is_empty() {
             let reloaded = load_gd_oauth_from_file(OAUTH_LOCAL_CONFIG)
+            cid = reloaded.client_id
+            csec = reloaded.client_secret
+        }
+        if (cid.is_empty() || csec.is_empty()) && !data_dir.is_empty() && data_dir != "." {
+            let reloaded = load_gd_oauth_from_file(std.path.join(data_dir, OAUTH_LOCAL_CONFIG))
             cid = reloaded.client_id
             csec = reloaded.client_secret
         }
@@ -435,6 +441,8 @@ priv fn ensure_local_copy(
 priv fn backend_worker(
     db_path: str,
     vault_dir: str,
+    td_db_dir: str,
+    td_files_dir: str,
     gd_client_id: str,
     gd_client_secret: str,
     cmd_ch: std.sync.Channel<WorkerCmd>,
@@ -811,16 +819,23 @@ priv fn backend_worker(
                 if parsed_id <= 0 || api_hash.trim().is_empty() {
                     let _ = evt_tx.try_send(.Toast { text: "Enter a valid numeric API ID and API Hash", is_error: true })
                 } else {
-                    std.sys.Fs.make_dir_all(TD_DB_DIR) catch { std.sys.IoError { .. } => {} }
-                    std.sys.Fs.make_dir_all(TD_FILES_DIR) catch { std.sys.IoError { .. } => {} }
+                    std.sys.Fs.make_dir_all(td_db_dir) catch { std.sys.IoError { .. } => {} }
+                    std.sys.Fs.make_dir_all(td_files_dir) catch { std.sys.IoError { .. } => {} }
                     let _ = TdTransport.execute(td_cmd_quiet_logs())
                     let cid = tg_client_id.with { a => a.load(.Acquire) }
                     if cid <= 0 {
                         cid = TdTransport.create()
                         tg_client_id.with { a => a.store(cid, .Release) }
                     }
-                    let _ = TdTransport.send(cid, td_cmd_set_params(parsed_id, api_hash.trim(), TD_DB_DIR, TD_FILES_DIR))
-                    let _ = evt_tx.try_send(.Toast { text: "TDLib initialized — connecting to Telegram...", is_error: false })
+                    if cid <= 0 {
+                        let _ = evt_tx.try_send(.Toast {
+                            text: "TDLib (libtdjson) not found on this system — use Telegram Bot tab or install tdlib"
+                            is_error: true
+                        })
+                    } else {
+                        let _ = TdTransport.send(cid, td_cmd_set_params(parsed_id, api_hash.trim(), td_db_dir, td_files_dir))
+                        let _ = evt_tx.try_send(.Toast { text: "TDLib initialized — connecting to Telegram...", is_error: false })
+                    }
                 }
             }
             .TgSendPhone { phone } => {
@@ -1039,13 +1054,16 @@ pub fn handle_ui_local(mut s: State, msg: Msg) -> bool {
 priv fn run_gdrive_diagnostic() -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Process,
     std.sys.Stdio,
     http.Client,
 } {
-    let oauth_cfg = load_gd_oauth_config()
+    let data_dir = resolve_app_data_dir()
+    let db_path = if data_dir == "." { DB_FILENAME.clone() } else { std.path.join(data_dir, DB_FILENAME) }
+    let oauth_cfg = load_gd_oauth_config_in(data_dir)
     let has_oauth = !oauth_cfg.client_id.is_empty() && !oauth_cfg.client_secret.is_empty()
     std.sys.Stdio.eprintln("diagnose: oauth_configured=$has_oauth")
-    let db = bsqlite.Database.open_rw(DB_FILENAME) catch {
+    let db = bsqlite.Database.open_rw(db_path) catch {
         _ => {
             std.sys.Stdio.eprintln("diagnose: failed to open nimbus.db")
             return 2u8
@@ -1159,12 +1177,21 @@ pub fn main() -> u8 {
         }
 
         let s = State {}
-        let oauth_cfg = load_gd_oauth_config()
+        let data_dir = resolve_app_data_dir()
+        let db_path = if data_dir == "." { DB_FILENAME.clone() } else { std.path.join(data_dir, DB_FILENAME) }
+        let vault_dir = if data_dir == "." { VAULT_DIR.clone() } else { std.path.join(data_dir, VAULT_DIR) }
+        let td_db_dir = if data_dir == "." { TD_DB_DIR.clone() } else { std.path.join(data_dir, TD_DB_DIR) }
+        let td_files_dir = if data_dir == "." { TD_FILES_DIR.clone() } else { std.path.join(data_dir, TD_FILES_DIR) }
+        let oauth_data_dir = data_dir.clone()
+        let td_db_path = db_path.clone()
+        let dav_db_path = db_path.clone()
+        let dav_vault_dir = vault_dir.clone()
+        let oauth_cfg = load_gd_oauth_config_in(data_dir)
         let bg_gd_id = oauth_cfg.client_id.clone()
         let bg_gd_sec = oauth_cfg.client_secret.clone()
         let oauth_gd_id = oauth_cfg.client_id
         let oauth_gd_sec = oauth_cfg.client_secret
-        let pending_logo = load_brand_logo(BRAND_LOGO_PATH)
+        let pending_logo = load_brand_logo(resolve_logo_path())
         let logo_uploaded = false
         let cmd_ch = std.sync.Channel.new<WorkerCmd>(64)
         let evt_ch = std.sync.Channel.new<WorkerEvent>(128)
@@ -1193,8 +1220,10 @@ pub fn main() -> u8 {
         scope {
             let bg_task = fork {
                 backend_worker(
-                    DB_FILENAME,
-                    VAULT_DIR,
+                    db_path,
+                    vault_dir,
+                    td_db_dir,
+                    td_files_dir,
                     bg_gd_id,
                     bg_gd_sec,
                     cmd_ch,
@@ -1206,7 +1235,7 @@ pub fn main() -> u8 {
             }
             let td_task = fork {
                 td_pump_worker(
-                    DB_FILENAME,
+                    td_db_path,
                     evt_tx_td,
                     app_stop_td,
                     tg_chat_td,
@@ -1214,7 +1243,7 @@ pub fn main() -> u8 {
                 )
             }
             let oauth_task = fork {
-                oauth_worker(oauth_ch, oauth_cancel_w, oauth_gd_id, oauth_gd_sec, cmd_tx_oauth, evt_tx_oauth)
+                oauth_worker(oauth_data_dir, oauth_ch, oauth_cancel_w, oauth_gd_id, oauth_gd_sec, cmd_tx_oauth, evt_tx_oauth)
             }
             let dav_cmd_ch = std.sync.Channel.new<u8>(4)
             let dav_cmd_tx = dav_cmd_ch.sink()
@@ -1224,7 +1253,7 @@ pub fn main() -> u8 {
                         std.sync.ChannelClosed => break
                     }
                     if msg_b == 1 {
-                        serve_webdav_loop(DB_FILENAME, VAULT_DIR, WEBDAV_PORT, dav_stop_srv, dav_evt_tx)
+                        serve_webdav_loop(dav_db_path, dav_vault_dir, WEBDAV_PORT, dav_stop_srv, dav_evt_tx)
                     }
                 }
             }
@@ -1245,7 +1274,7 @@ pub fn main() -> u8 {
                             kind: .Standard {
                                 initial_size: ui.Size { w: 1320.0, h: 820.0 }
                                 min: .Some(ui.Size { w: 960.0, h: 620.0 })
-                                toolbar: .Unified { sidebar_w: 256.0 }
+                                toolbar: if std.os.target() is .MacOs { .Unified { sidebar_w: 256.0 } } else { .None }
                             }
                             theme: if cur.dark { .Dark } else { .Light }
                         },
@@ -1348,7 +1377,10 @@ pub fn main() -> u8 {
                                             }
                                         }
                                         .OpenUrl { url } => {
-                                            let _ = ui.desktop.open_url(url) catch { _ => () }
+                                            let opened = try ui.desktop.open_url(url)
+                                            if opened is .Err(_) {
+                                                let _ = open_external(url)
+                                            }
                                         }
                                         .CloseModal => {
                                             st.modal = .None
@@ -1426,12 +1458,20 @@ pub fn main() -> u8 {
                             })
                         }
                         .UploadFiles => {
-                            let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                            let picked_res = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
                                 title: .Some("Upload to Nimbus")
                                 prompt: .Some("Upload")
                                 allows_multiple: true
-                            }) catch { _ => .None }
-                            if move picked is .Some(paths) && !paths.is_empty() {
+                            })
+                            let paths: Vec<str> = match move picked_res {
+                                .Ok(.Some(ps)) => ps.clone()
+                                .Ok(.None) => []
+                                .Err(ui.desktop.Error.Unsupported) => {
+                                    if std.os.target() is .Linux { pick_files_linux_fallback() } else { [] }
+                                }
+                                .Err(_) => []
+                            }
+                            if !paths.is_empty() {
                                 let _ = cmd_tx.try_send(.ImportFiles {
                                     provider: upload_target_provider(st.provider)
                                     folder_id: st.current_folder_id
@@ -1498,10 +1538,18 @@ pub fn main() -> u8 {
                         }
                         .SaveSelectedAs => {
                             if find_selected_file(st) is .Some(f) {
-                                let dest = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                                let dest_res = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
                                     title: .Some("Save Copy")
-                                    default_name: .Some(f.name)
-                                }) catch { _ => .None }
+                                    default_name: .Some(f.name.clone())
+                                })
+                                let dest: Option<str> = match move dest_res {
+                                    .Ok(.Some(s)) => .Some(s.clone())
+                                    .Ok(.None) => .None
+                                    .Err(ui.desktop.Error.Unsupported) => {
+                                        if std.os.target() is .Linux { save_file_linux_fallback(f.name) } else { .None }
+                                    }
+                                    .Err(_) => .None
+                                }
                                 if move dest is .Some(d) {
                                     let _ = cmd_tx.try_send(.ExportFile { file_id: f.id, dest_path: d })
                                 }

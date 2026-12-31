@@ -189,7 +189,7 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
         vibrancy: true
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets { left: 14.0, top: 44.0, right: 14.0, bottom: 14.0 }
+        pad: ui.Insets { left: 14.0, top: if std.os.target() is .MacOs { 44.0 } else { 16.0 }, right: 14.0, bottom: 14.0 }
     })
     let brand_st = v.style(ui.Style {
         font: ui.Font.sized(19.0, ui.FACE_BOLD)
@@ -222,19 +222,10 @@ priv fn draw_sidebar(s: State, p: Palette, kit_theme: ui.tokens.Theme, mut v: ui
     })
 
     v.col("sidebar", ui.Box { w: .Fixed { pt: 256.0 }, h: .Fill, gap: 12.0, style: sidebar_st }) { mut v =>
-        // Brand emblem
+        // Brand emblem (transparent RGBA logo, no card/border behind it)
         v.row("brand", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             if !s.logo_image_id.is_none() {
-                let logo_frame = v.style(ui.Style {
-                    border_w: 1.0
-                    border: .Some(ui.Color.with_alpha(p.border_bright, 0.55))
-                    radius: 10.0
-                    corners: .Rounded
-                    shadow_blur: 10.0
-                    shadow_dy: 2.0
-                    shadow_alpha: if p.dark { 0.35 } else { 0.14 }
-                })
-                v.image_styled("brand_logo", ui.Size { w: 40.0, h: 40.0 }, s.logo_image_id, logo_frame)
+                v.image("brand_logo", ui.Size { w: 42.0, h: 42.0 }, s.logo_image_id)
             } else {
                 v.canvas("emblem", ui.Size { w: 38.0, h: 38.0 }) { mut c, _t =>
                     paint_nimbus_emblem(mut c, p.accent, p.tg)

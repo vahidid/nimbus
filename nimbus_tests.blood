@@ -474,9 +474,16 @@ test "load_gd_oauth_from_file parses valid json and handles missing file" {
     }
 }
 
-test "load_brand_logo decodes assets/logo.png to 96x96 RGBA" {
+test "load_brand_logo decodes assets/logo.png to 96x96 transparent RGBA" {
     provide { std.sys.Host } {
         let res = load_brand_logo(BRAND_LOGO_PATH)
-        assert res is .Some((w, h, px)) && w == 96 && h == 96 && px.len() == 36_864
+        assert res is .Some((w, h, px)) && w == 96 && h == 96 && px.len() == 36_864 && px[3] == 0u8 && px[((48 * 96) + 48) * 4 + 3] > 200u8
+    }
+}
+
+test "resolve_app_data_dir returns non-empty path" {
+    provide { std.sys.Host } {
+        let dir = resolve_app_data_dir()
+        assert !dir.is_empty()
     }
 }

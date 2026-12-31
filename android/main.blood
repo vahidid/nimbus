@@ -1,0 +1,251 @@
+namespace nimbus_android
+
+@derive(Copy, Eq)
+pub enum Tab {
+    All
+    Telegram
+    GDrive
+    Local
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    SelectTab(Tab)
+    ToggleTheme
+    SearchChanged(str)
+    Refresh
+}
+
+pub struct MobileState {
+    pub tab: Tab = .All
+    pub dark: bool = true
+    pub search: str = ""
+    pub status: str = "Ready • Android Preview"
+}
+
+priv struct MobilePalette {
+    pub bg: ui.Color
+    pub card: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub tg: ui.Color
+    pub gd: ui.Color
+    pub loc: ui.Color
+}
+
+priv fn palette(dark: bool) -> MobilePalette {
+    if dark {
+        MobilePalette {
+            bg: ui.Color.from_rgb(0x090c14u32, 1.0)
+            card: ui.Color.from_rgb(0x161d2eu32, 0.92)
+            border: ui.Color.from_rgb(0x2a3550u32, 0.85)
+            text: ui.Color.from_rgb(0xf8fafcu32, 1.0)
+            muted: ui.Color.from_rgb(0x94a3b8u32, 1.0)
+            accent: ui.Color.from_rgb(0x6366f1u32, 1.0)
+            tg: ui.Color.from_rgb(0x38bdf8u32, 1.0)
+            gd: ui.Color.from_rgb(0x10b981u32, 1.0)
+            loc: ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        }
+    } else {
+        MobilePalette {
+            bg: ui.Color.from_rgb(0xf3f6fbu32, 1.0)
+            card: ui.Color.from_rgb(0xffffffu32, 0.96)
+            border: ui.Color.from_rgb(0xd5deecu32, 0.95)
+            text: ui.Color.from_rgb(0x0f172au32, 1.0)
+            muted: ui.Color.from_rgb(0x475569u32, 1.0)
+            accent: ui.Color.from_rgb(0x4f46e5u32, 1.0)
+            tg: ui.Color.from_rgb(0x0284c7u32, 1.0)
+            gd: ui.Color.from_rgb(0x059669u32, 1.0)
+            loc: ui.Color.from_rgb(0xd97706u32, 1.0)
+        }
+    }
+}
+
+priv fn tab_label(t: Tab) -> str {
+    match t {
+        .All => "All Cloud"
+        .Telegram => "Telegram"
+        .GDrive => "Google Drive"
+        .Local => "Local Vault"
+    }
+}
+
+priv fn draw_mobile(s: MobileState, mut v: ui.View<Msg>) {
+    let p = palette(s.dark)
+    let root_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets { left: 16.0, top: 48.0, right: 16.0, bottom: 24.0 }
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(24.0, ui.FACE_BOLD)
+        color: .Some(p.text)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 16.0
+        corners: .Rounded
+        pad: ui.Insets.all(16.0)
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+    })
+    let badge_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+    let active_tab_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+        radius: 12.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 10.0)
+    })
+    let idle_tab_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        color: .Some(p.muted)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 12.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 10.0)
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: root_st }) { mut v =>
+        v.row("hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("brand", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("title", "Nimbus", title_st)
+                v.text("sub", "Cloud File Manager", muted_st)
+            }
+            v.button_styled("theme", if s.dark { "Light" } else { "Dark" }, idle_tab_st, .ToggleTheme)
+        }
+
+        v.col("hero", ui.Box { style: card_st, gap: 6.0 }) { mut v =>
+            v.text("tab_now", tab_label(s.tab), section_st)
+            v.text("status", s.status, muted_st)
+            v.text("note", "Connect Google Drive or Telegram Bot in the next mobile update.", muted_st)
+        }
+
+        v.col("cards", ui.Box { gap: 10.0 }) { mut v =>
+            v.col("gd_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.row("gd_hdr", ui.Box { align: .Center }) { mut v =>
+                    v.text("gd_t", "Google Drive", section_st)
+                    v.space()
+                    v.text("gd_b", "TLS 1.3", badge_st)
+                }
+                v.text("gd_d", "Chunked resumable uploads with AWS-LC TLS.", muted_st)
+            }
+            v.col("tg_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.row("tg_hdr", ui.Box { align: .Center }) { mut v =>
+                    v.text("tg_t", "Telegram Cloud", section_st)
+                    v.space()
+                    v.text("tg_b", "Bot API", badge_st)
+                }
+                v.text("tg_d", "Instant 18 MiB auto-chunked Bot Storage.", muted_st)
+            }
+            v.col("loc_card", ui.Box { style: card_st, gap: 4.0 }) { mut v =>
+                v.row("loc_hdr", ui.Box { align: .Center }) { mut v =>
+                    v.text("loc_t", "Local Vault", section_st)
+                    v.space()
+                    v.text("loc_b", "SQLite", badge_st)
+                }
+                v.text("loc_d", "On-device indexed VFS with fuzzy search.", muted_st)
+            }
+        }
+
+        v.space()
+
+        v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("t_all", "All", if s.tab is .All { active_tab_st } else { idle_tab_st }, .SelectTab(.All))
+            v.button_styled("t_tg", "TG", if s.tab is .Telegram { active_tab_st } else { idle_tab_st }, .SelectTab(.Telegram))
+            v.button_styled("t_gd", "Drive", if s.tab is .GDrive { active_tab_st } else { idle_tab_st }, .SelectTab(.GDrive))
+            v.button_styled("t_loc", "Vault", if s.tab is .Local { active_tab_st } else { idle_tab_st }, .SelectTab(.Local))
+        }
+    }
+}
+
+priv fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SelectTab(t) => {
+            s.tab = t
+            s.status = "Viewing ${tab_label(t)}"
+        }
+        .ToggleTheme => {
+            s.dark = !s.dark
+        }
+        .SearchChanged(q) => {
+            s.search = q.clone()
+        }
+        .Refresh => {
+            s.status = "Refreshed ${tab_label(s.tab)}"
+        }
+    }
+    move cmds
+}
+
+priv struct HostSlot {
+    pub active: bool = false
+    pub surface: ui.android.Surface<Msg>
+    pub state: MobileState
+}
+
+priv fn new_slot() -> HostSlot {
+    HostSlot {
+        active: true
+        surface: ui.android.Surface.new<Msg>(256u64, .Dark)
+        state: MobileState {}
+    }
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let slot = Box.new(new_slot())
+    let raw = std.mem.into_raw<HostSlot>(move slot)
+    raw
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    if handle == 0u64 {
+        return false
+    }
+    true
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { ui.WindowHost } {
+    if handle == 0u64 {
+        return 0u32
+    }
+    let _ = (kind, mods, a, b, now_ns, reduce_motion, text)
+    ui.android.REQ_WANTS_FRAME
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0u64
+}
+
+pub fn main() -> u8 {
+    0u8
+}
