@@ -1,0 +1,276 @@
+namespace nimbus
+
+pub shareable extern service TdSys {
+    fn create() -> i32 = "nimbus_td_create"
+    fn send(client_id: i32, @ptr json: [u8], len: std.ffi.CSize) -> i32 = "nimbus_td_send"
+    fn receive(timeout_s: f64, @ptr mut out: [u8], cap: std.ffi.CSize) -> i64 = "nimbus_td_receive"
+    fn execute(@ptr json: [u8], len: std.ffi.CSize, @ptr mut out: [u8], cap: std.ffi.CSize) -> i64 = "nimbus_td_execute"
+}
+
+pub shareable service TdTransport {
+    fn create() -> i32
+    fn send(client_id: i32, json: str) -> bool
+    fn receive(timeout_s: f64) -> Option<str>
+    fn execute(json: str) -> Option<str>
+}
+
+pub layer TdTransport.Live: TdTransport needs { TdSys } {
+    fn create() -> i32 {
+        TdSys.create()
+    }
+    fn send(client_id: i32, json: str) -> bool {
+        let bs = std.bytes.of_str(json)
+        let rc = TdSys.send(client_id, bs.view_of(), std.ffi.CSize.from_u64(bs.len()))
+        rc == 0
+    }
+    fn receive(timeout_s: f64) -> Option<str> {
+        let buf: Vec<u8> = Vec.filled(131_072, 0u8)
+        let n = TdSys.receive(timeout_s, mut buf.slice_mut(0, 131_072), std.ffi.CSize.from_u64(131_072))
+        if n <= 0 {
+            return .None
+        }
+        let len = n.to_u64()
+        let txt = std.text.from_utf8_slice(buf.view_of()[..len]) catch {
+            std.Malformed { .. } => return .None
+        }
+        .Some(txt)
+    }
+    fn execute(json: str) -> Option<str> {
+        let bs = std.bytes.of_str(json)
+        let buf: Vec<u8> = Vec.filled(65_536, 0u8)
+        let n = TdSys.execute(bs.view_of(), std.ffi.CSize.from_u64(bs.len()), mut buf.slice_mut(0, 65_536), std.ffi.CSize.from_u64(65_536))
+        if n <= 0 {
+            return .None
+        }
+        let len = n.to_u64()
+        let txt = std.text.from_utf8_slice(buf.view_of()[..len]) catch {
+            std.Malformed { .. } => return .None
+        }
+        .Some(txt)
+    }
+}
+
+pub enum TgEvent {
+    Ignored
+    AuthState { stage: TgAuthStage }
+    UserInfo { id: i64, name: str }
+    FileProgress {
+        td_file_id: i64
+        uploaded: u64
+        downloaded: u64
+        expected: u64
+        uploading_active: bool
+        downloading_active: bool
+        uploading_done: bool
+        downloading_done: bool
+        local_path: str
+    }
+    HistoryFile {
+        chat_id: i64
+        msg_id: i64
+        td_file_id: i64
+        name: str
+        mime: str
+        size_bytes: i64
+        local_path: str
+    }
+    Error { code: i64, message: str }
+}
+
+priv fn json_esc(s: str) -> str {
+    let encoded = std.json.encode(s)
+    if encoded.len() >= 2 {
+        encoded[1..(encoded.len() - 1)].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn td_cmd_quiet_logs() -> str {
+    "{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":1}"
+}
+
+pub fn td_cmd_set_params(api_id: i64, api_hash: str, db_dir: str, files_dir: str) -> str {
+    let h = json_esc(api_hash)
+    let d = json_esc(db_dir)
+    let f = json_esc(files_dir)
+    "{\"@type\":\"setTdlibParameters\",\"use_test_dc\":false,\"database_directory\":\"$d\",\"files_directory\":\"$f\",\"use_file_database\":true,\"use_chat_info_database\":true,\"use_message_database\":true,\"use_secret_chats\":false,\"api_id\":$api_id,\"api_hash\":\"$h\",\"system_language_code\":\"en\",\"device_model\":\"Mac Studio (Nimbus)\",\"system_version\":\"macOS\",\"application_version\":\"$APP_VERSION\"}"
+}
+
+pub fn td_cmd_send_phone(phone: str) -> str {
+    "{\"@type\":\"setAuthenticationPhoneNumber\",\"phone_number\":\"${json_esc(phone)}\"}"
+}
+
+pub fn td_cmd_send_code(code: str) -> str {
+    "{\"@type\":\"checkAuthenticationCode\",\"code\":\"${json_esc(code)}\"}"
+}
+
+pub fn td_cmd_send_password(password: str) -> str {
+    "{\"@type\":\"checkAuthenticationPassword\",\"password\":\"${json_esc(password)}\"}"
+}
+
+pub fn td_cmd_get_me() -> str {
+    "{\"@type\":\"getMe\"}"
+}
+
+pub fn td_cmd_get_history(chat_id: i64, limit: i64) -> str {
+    "{\"@type\":\"getChatHistory\",\"chat_id\":$chat_id,\"from_message_id\":0,\"offset\":0,\"limit\":$limit,\"only_local\":false}"
+}
+
+pub fn td_cmd_upload_document(chat_id: i64, local_path: str, caption: str) -> str {
+    let p = json_esc(local_path)
+    let c = json_esc(caption)
+    "{\"@type\":\"sendMessage\",\"chat_id\":$chat_id,\"input_message_content\":{\"@type\":\"inputMessageDocument\",\"document\":{\"@type\":\"inputFileLocal\",\"path\":\"$p\"},\"caption\":{\"@type\":\"formattedText\",\"text\":\"$c\"}}}"
+}
+
+pub fn td_cmd_download_file(td_file_id: i64) -> str {
+    "{\"@type\":\"downloadFile\",\"file_id\":$td_file_id,\"priority\":32,\"offset\":0,\"limit\":0,\"synchronous\":false}"
+}
+
+pub fn td_cmd_delete_message(chat_id: i64, msg_id: i64) -> str {
+    "{\"@type\":\"deleteMessages\",\"chat_id\":$chat_id,\"message_ids\":[$msg_id],\"revoke\":true}"
+}
+
+pub fn td_cmd_logout() -> str {
+    "{\"@type\":\"logOut\"}"
+}
+
+priv fn cursor_str(c: std.json.Cursor, key: str) -> str {
+    let f = c.field(key) catch { std.json.Bad { .. } => return "" }
+    f.as_str() catch { std.json.Bad { .. } => "" }
+}
+
+priv fn cursor_i64(c: std.json.Cursor, key: str) -> i64 {
+    let f = c.field(key) catch { std.json.Bad { .. } => return 0 }
+    f.as_i64() catch { std.json.Bad { .. } => 0 }
+}
+
+priv fn cursor_bool(c: std.json.Cursor, key: str) -> bool {
+    let f = c.field(key) catch { std.json.Bad { .. } => return false }
+    f.as_bool() catch { std.json.Bad { .. } => false }
+}
+
+pub fn parse_td_update(raw: str) -> TgEvent {
+    let bs = std.bytes.of_str(raw)
+    let root = std.json.Cursor.new(bs.view_of())
+    let kind = cursor_str(root, "@type")
+    match kind {
+        "updateAuthorizationState" => {
+            let auth = root.field("authorization_state") catch {
+                std.json.Bad { .. } => return .Ignored
+            }
+            let auth_type = cursor_str(auth, "@type")
+            let stage: TgAuthStage = match auth_type {
+                "authorizationStateWaitTdlibParameters" => .WaitCredentials
+                "authorizationStateWaitPhoneNumber" => .WaitPhone
+                "authorizationStateWaitCode" => .WaitCode
+                "authorizationStateWaitPassword" => .WaitPassword
+                "authorizationStateReady" => .Ready
+                "authorizationStateClosed" | "authorizationStateClosing" | "authorizationStateLoggingOut" => .Disconnected
+                _ => return .Ignored
+            }
+            .AuthState { stage }
+        }
+        "user" => {
+            let uid = cursor_i64(root, "id")
+            let first = cursor_str(root, "first_name")
+            let uname = cursor_str(root, "username")
+            let label = if !uname.is_empty() {
+                "@$uname"
+            } else if !first.is_empty() {
+                first
+            } else {
+                "User $uid"
+            }
+            .UserInfo { id: uid, name: label }
+        }
+        "updateFile" => {
+            let fobj = root.field("file") catch {
+                std.json.Bad { .. } => return .Ignored
+            }
+            let td_file_id = cursor_i64(fobj, "id")
+            let expected_i = cursor_i64(fobj, "expected_size")
+            let expected: u64 = if expected_i > 0 { expected_i.to_u64() } else { 0 }
+            let local = fobj.field("local") catch {
+                std.json.Bad { .. } => return .Ignored
+            }
+            let remote = fobj.field("remote") catch {
+                std.json.Bad { .. } => return .Ignored
+            }
+            let dl_i = cursor_i64(local, "downloaded_size")
+            let ul_i = cursor_i64(remote, "uploaded_size")
+            .FileProgress {
+                td_file_id
+                uploaded: if ul_i > 0 { ul_i.to_u64() } else { 0 }
+                downloaded: if dl_i > 0 { dl_i.to_u64() } else { 0 }
+                expected
+                uploading_active: cursor_bool(remote, "is_uploading_active")
+                downloading_active: cursor_bool(local, "is_downloading_active")
+                uploading_done: cursor_bool(remote, "is_uploading_completed")
+                downloading_done: cursor_bool(local, "is_downloading_completed")
+                local_path: cursor_str(local, "path")
+            }
+        }
+        "error" => {
+            .Error {
+                code: cursor_i64(root, "code")
+                message: cursor_str(root, "message")
+            }
+        }
+        _ => .Ignored
+    }
+}
+
+pub fn parse_td_history_messages(raw: str) -> Vec<TgEvent> {
+    let out: Vec<TgEvent> = []
+    let bs = std.bytes.of_str(raw)
+    let root = std.json.Cursor.new(bs.view_of())
+    let kind = cursor_str(root, "@type")
+    if kind != "messages" {
+        return out
+    }
+    let arr = root.field("messages") catch {
+        std.json.Bad { .. } => return out
+    }
+    for _ in 0..100u64 {
+        let maybe_msg = arr.next_elem() catch {
+            _ => break
+        }
+        let .Some(msg) = maybe_msg else { break }
+        let chat_id = cursor_i64(msg, "chat_id")
+        let msg_id = cursor_i64(msg, "id")
+        let content = msg.field("content") catch {
+            std.json.Bad { .. } => continue
+        }
+        if cursor_str(content, "@type") != "messageDocument" {
+            continue
+        }
+        let doc = content.field("document") catch {
+            std.json.Bad { .. } => continue
+        }
+        let name = cursor_str(doc, "file_name")
+        let mime = cursor_str(doc, "mime_type")
+        let fobj = doc.field("document") catch {
+            std.json.Bad { .. } => continue
+        }
+        let td_file_id = cursor_i64(fobj, "id")
+        let size_bytes = cursor_i64(fobj, "size")
+        let local_path = if (try fobj.field("local")) is .Ok(loc) {
+            cursor_str(loc, "path")
+        } else {
+            ""
+        }
+        let final_mime = if mime.is_empty() { detect_mime(name) } else { mime }
+        let final_name = if name.is_empty() { "telegram_file_$msg_id" } else { name }
+        out.push(.HistoryFile {
+            chat_id
+            msg_id
+            td_file_id
+            name: final_name
+            mime: final_mime
+            size_bytes
+            local_path
+        })
+    }
+    out
+}

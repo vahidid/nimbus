@@ -1,0 +1,1674 @@
+namespace nimbus
+
+priv fn copy_file_to_vault(src_path: str, vault_dir: str, name: str) -> (str, i64) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(vault_dir) catch { std.sys.IoError { .. } => {} }
+    let clean = sanitize_name(name)
+    let dest = std.path.join(vault_dir, clean)
+    let bytes = std.sys.Fs.read(src_path) catch {
+        std.sys.IoError { .. } => return (src_path.clone(), 0)
+    }
+    let sz = bytes.len().to_i64()
+    std.sys.Fs.write(dest, bytes) catch {
+        std.sys.IoError { .. } => return (src_path.clone(), sz)
+    }
+    (dest, sz)
+}
+
+priv fn reload_snapshot(
+    mut db: bsqlite.Database,
+    provider: Provider,
+    folder_id: i64,
+    search: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) needs { std.sys.Fs } {
+    let bc = if search.trim().is_empty() && !(provider is .Starred) {
+        breadcrumbs(mut db, folder_id)
+    } else {
+        []
+    }
+    let folders = if search.trim().is_empty() {
+        list_folders(mut db, provider, folder_id)
+    } else {
+        []
+    }
+    let files = if search.trim().is_empty() {
+        list_files(mut db, provider, folder_id)
+    } else {
+        search_files(mut db, provider, search)
+    }
+    let summary = compute_storage_summary(mut db)
+    let _ = evt_tx.try_send(.Loaded { provider, folder_id, breadcrumbs: bc, folders, files, summary })
+}
+
+priv fn td_pump_worker(
+    db_path: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    tg_chat_id: std.sync.Shared<std.sync.Atomic<i64>>,
+    tg_client_id: std.sync.Shared<std.sync.Atomic<i32>>,
+) needs { TdTransport, std.sys.Fs, std.tasks.Tasks } {
+    let tg_transfer_t0: u64 = 0
+    loop {
+        if (stop_flag.with { a => a.load(.Acquire) }) {
+            break
+        }
+        let cid = tg_client_id.with { a => a.load(.Acquire) }
+        if cid <= 0 {
+            std.tasks.sleep(std.time.millis(150)) catch {
+                std.tasks.Cancelled => break
+            }
+            continue
+        }
+        let .Some(raw) = TdTransport.receive(0.15) else { continue }
+        let ev = parse_td_update(raw)
+        match move ev {
+            .AuthState { stage } => {
+                let lbl = match stage {
+                    .Ready => "Personal Account"
+                    .WaitPhone => "Waiting for phone"
+                    .WaitCode => "Waiting for code"
+                    .WaitPassword => "Waiting for 2FA"
+                    .WaitCredentials => "Needs API keys"
+                    .Disconnected => "Not connected"
+                }
+                let _ = evt_tx.try_send(.TgState { stage, label: lbl })
+                if stage is .Ready {
+                    let _ = TdTransport.send(cid, td_cmd_get_me())
+                }
+            }
+            .UserInfo { id, name } => {
+                tg_chat_id.with { a => a.store(id, .Release) }
+                let _ = evt_tx.try_send(.TgState { stage: .Ready, label: name })
+                let _ = TdTransport.send(cid, td_cmd_get_history(id, 50))
+            }
+            .FileProgress { td_file_id, uploaded, downloaded, expected, uploading_active, downloading_active, uploading_done, downloading_done, local_path } => {
+                let active = uploading_active || downloading_active
+                let done = if uploading_active || uploading_done { uploaded } else { downloaded }
+                let st = if uploading_done {
+                    "Uploaded"
+                } else if downloading_done {
+                    "Downloaded"
+                } else if uploading_active {
+                    "Uploading"
+                } else {
+                    "Downloading"
+                }
+                if active || uploading_done || downloading_done {
+                    if tg_transfer_t0 == 0 && active {
+                        tg_transfer_t0 = std.perf.now_ns()
+                    }
+                    let elapsed = if tg_transfer_t0 > 0 && std.perf.now_ns() >= tg_transfer_t0 {
+                        std.perf.now_ns() - tg_transfer_t0
+                    } else {
+                        0
+                    }
+                    let (bps, eta) = compute_speed_and_eta(done, expected, elapsed)
+                    if uploading_done || downloading_done {
+                        tg_transfer_t0 = 0
+                    }
+                    let _ = evt_tx.try_send(.TransferUpdate {
+                        job: TransferJob {
+                            id: td_file_id.to_u64()
+                            name: "Telegram file #$td_file_id"
+                            provider: "telegram"
+                            is_upload: uploading_active || uploading_done
+                            done_bytes: done
+                            total_bytes: expected
+                            speed_bps: bps
+                            eta_secs: eta
+                            status: st
+                            active
+                            keep_ticks: if active { 0 } else { 50 }
+                        }
+                    })
+                }
+                if downloading_done && !local_path.is_empty() {
+                    let _ = evt_tx.try_send(.Toast { text: "Telegram download finished", is_error: false })
+                }
+            }
+            .Error { message, .. } => {
+                let _ = evt_tx.try_send(.Toast { text: "Telegram: $message", is_error: true })
+            }
+            _ => {
+                let hist = parse_td_history_messages(raw)
+                if !hist.is_empty() {
+                    let db = bsqlite.Database.open_rw(db_path) catch {
+                        _ => continue
+                    }
+                    let added: u64 = 0
+                    for h in move hist {
+                        if move h is .HistoryFile { chat_id, msg_id, td_file_id, name, mime, size_bytes, local_path } {
+                            let rid = "$td_file_id"
+                            if !file_exists_by_remote(mut db, "telegram", rid) {
+                                let _ = insert_file(
+                                    mut db,
+                                    FileItem {
+                                        id: 0
+                                        provider: "telegram"
+                                        folder_id: 0
+                                        remote_id: rid
+                                        remote_chat_id: chat_id
+                                        remote_msg_id: msg_id
+                                        name
+                                        mime
+                                        size_bytes
+                                        local_path
+                                        starred: false
+                                        updated_at: "2026-12-31"
+                                    },
+                                ) catch { _ => 0 }
+                                added += 1
+                            }
+                        }
+                    }
+                    bsqlite.Database.close(move db)
+                    if added > 0 {
+                        let _ = evt_tx.try_send(.Toast { text: "Synced $added file(s) from Telegram", is_error: false })
+                        let _ = evt_tx.try_send(.NeedsReload)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn oauth_worker(
+    oauth_ch: std.sync.Channel<u8>,
+    cancel_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    gd_client_id: str,
+    gd_client_secret: str,
+    cmd_tx: std.sync.Sink<WorkerCmd>,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) needs { std.sys.Fs, std.sys.Net, http.Client, std.tasks.Tasks } {
+    loop {
+        let req = oauth_ch.recv() catch {
+            std.sync.ChannelClosed => break
+        }
+        if req != 1 {
+            continue
+        }
+        let cid = gd_client_id.clone()
+        let csec = gd_client_secret.clone()
+        if cid.is_empty() || csec.is_empty() {
+            let reloaded = load_gd_oauth_from_file(OAUTH_LOCAL_CONFIG)
+            cid = reloaded.client_id
+            csec = reloaded.client_secret
+        }
+        if cid.is_empty() || csec.is_empty() {
+            let _ = evt_tx.try_send(.GdConnecting { active: false })
+            let _ = evt_tx.try_send(.Toast {
+                text: "Missing oauth.local.json (copy oauth.example.json and add Google OAuth credentials)"
+                is_error: true
+            })
+            continue
+        }
+        cancel_flag.with { a => a.store(false, .Release) }
+        let _ = evt_tx.try_send(.GdConnecting { active: true })
+        let bound = bind_oauth_listener(OAUTH_PORT) catch {
+            GDriveError { message } => {
+                let _ = evt_tx.try_send(.GdConnecting { active: false })
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                continue
+            }
+        }
+        let (listener, actual_port) = move bound
+        let redirect_uri = "http://127.0.0.1:$actual_port/callback"
+        let auth_url = build_gdrive_oauth_url(cid, redirect_uri, "nimbus")
+        let _ = evt_tx.try_send(.OpenUrl { url: auth_url })
+        let _ = evt_tx.try_send(.Toast { text: "Complete Google sign-in in your browser...", is_error: false })
+
+        let code = capture_oauth_on_listener(move listener, cancel_flag, 120_000) catch {
+            GDriveError { message } => {
+                let _ = evt_tx.try_send(.GdConnecting { active: false })
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                continue
+            }
+        }
+        let toks = exchange_gdrive_code(cid, csec, code, redirect_uri) catch {
+            GDriveError { message } => {
+                let _ = evt_tx.try_send(.GdConnecting { active: false })
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                continue
+            }
+        }
+        let _ = evt_tx.try_send(.GdConnecting { active: false })
+        let _ = cmd_tx.try_send(.GdAuthComplete {
+            access_token: toks.access_token
+            refresh_token: toks.refresh_token
+        })
+    }
+}
+
+priv fn persist_gd_tokens(
+    mut db: bsqlite.Database,
+    access_token: str,
+    refresh_token: str,
+) needs { std.sys.Fs } {
+    set_setting(mut db, "gdrive_access_token", access_token)
+    if !refresh_token.is_empty() {
+        set_setting(mut db, "gdrive_refresh_token", refresh_token)
+    }
+}
+
+priv fn try_refresh_gd(
+    mut db: bsqlite.Database,
+    mut gd_token: str,
+    gd_refresh: str,
+    gd_client_id: str,
+    gd_client_secret: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) -> bool needs { http.Client, std.sys.Fs } {
+    if gd_refresh.is_empty() || gd_client_id.is_empty() || gd_client_secret.is_empty() {
+        return false
+    }
+    let fresh = refresh_gdrive_token(gd_client_id, gd_client_secret, gd_refresh) catch {
+        GDriveError { message, .. } => {
+            let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+            return false
+        }
+    }
+    if fresh.is_empty() {
+        return false
+    }
+    gd_token = fresh
+    persist_gd_tokens(mut db, gd_token, "")
+    true
+}
+
+priv fn fetch_and_emit_gd_about(
+    mut db: bsqlite.Database,
+    mut gd_token: str,
+    gd_refresh: str,
+    gd_client_id: str,
+    gd_client_secret: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) needs { http.Client, std.sys.Fs } {
+    let about_opt: Option<GDriveAbout> = match (try gdrive_about(gd_token)) {
+        .Ok(a) => .Some(move a)
+        .Err(GDriveError { status, .. }) => {
+            if status == 401 && try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx) {
+                match (try gdrive_about(gd_token)) {
+                    .Ok(a2) => .Some(move a2)
+                    .Err(_) => .None
+                }
+            } else {
+                .None
+            }
+        }
+    }
+    if move about_opt is .Some(a) {
+        let _ = evt_tx.try_send(.GdState { connected: true, label: a.user_label.clone() })
+        let _ = evt_tx.try_send(.GdQuota { used: a.used_bytes, limit: a.limit_bytes, label: a.user_label })
+    }
+}
+
+priv fn sync_gd_folder(
+    mut db: bsqlite.Database,
+    local_parent_id: i64,
+    remote_folder_id: str,
+    mut gd_token: str,
+    gd_refresh: str,
+    gd_client_id: str,
+    gd_client_secret: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) -> bool needs { http.Client, std.sys.Fs } {
+    let target_remote = if remote_folder_id.is_empty() { "root" } else { remote_folder_id }
+    let list_res = try gdrive_list_folder(gd_token, target_remote)
+    let entries: Vec<GDriveEntry> = match move list_res {
+        .Ok(es) => move es
+        .Err(GDriveError { status, message }) => {
+            if status == 401 && try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx) {
+                match (try gdrive_list_folder(gd_token, target_remote)) {
+                    .Ok(es2) => move es2
+                    .Err(GDriveError { message: m2, .. }) => {
+                        let _ = evt_tx.try_send(.Toast { text: m2, is_error: true })
+                        return false
+                    }
+                }
+            } else {
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                return false
+            }
+        }
+    }
+
+    let added_files: u64 = 0
+    let added_folders: u64 = 0
+    for e in move entries {
+        if e.is_folder {
+            if folder_id_by_remote(mut db, "gdrive", local_parent_id, e.id).is_none() {
+                let _ = create_folder(mut db, "gdrive", local_parent_id, e.name, e.id) catch { _ => 0 }
+                added_folders += 1
+            }
+        } else {
+            if !file_exists_by_remote(mut db, "gdrive", e.id) {
+                let _ = insert_file(
+                    mut db,
+                    FileItem {
+                        id: 0
+                        provider: "gdrive"
+                        folder_id: local_parent_id
+                        remote_id: e.id
+                        remote_chat_id: 0
+                        remote_msg_id: 0
+                        name: e.name.clone()
+                        mime: if e.mime.is_empty() { detect_mime(e.name) } else { e.mime }
+                        size_bytes: e.size_bytes
+                        local_path: ""
+                        starred: false
+                        updated_at: "2026-12-31"
+                    },
+                ) catch { _ => 0 }
+                added_files += 1
+            }
+        }
+    }
+    if added_folders > 0 || added_files > 0 {
+        let _ = evt_tx.try_send(.Toast { text: "Synced $added_folders folder(s), $added_files file(s) from Drive", is_error: false })
+    } else {
+        let _ = evt_tx.try_send(.Toast { text: "Google Drive is up to date", is_error: false })
+    }
+    true
+}
+
+priv fn ensure_local_copy(
+    mut db: bsqlite.Database,
+    vault_dir: str,
+    mut item: FileItem,
+    mut gd_token: str,
+    gd_refresh: str,
+    gd_client_id: str,
+    gd_client_secret: str,
+    tg_bot_token: str,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) -> bool needs { http.Client, std.sys.Fs } {
+    if !item.local_path.is_empty() && (std.sys.Fs.exists(item.local_path) ?? false) {
+        return true
+    }
+    if item.provider == "telegram" && !item.remote_id.is_empty() && !tg_bot_token.is_empty() {
+        let data = tg_bot_download_file(tg_bot_token, item.remote_id) catch {
+            TgBotError { message } => {
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                return false
+            }
+        }
+        std.sys.Fs.make_dir_all(vault_dir) catch { std.sys.IoError { .. } => {} }
+        let local_path = std.path.join(vault_dir, sanitize_name(item.name))
+        std.sys.Fs.write(local_path, data) catch {
+            std.sys.IoError { .. } => return false
+        }
+        let _ = update_file_local_path(mut db, item.id, local_path)
+        item.local_path = local_path
+        return true
+    }
+    if item.provider != "gdrive" || item.remote_id.is_empty() || (gd_token.is_empty() && gd_refresh.is_empty()) {
+        return false
+    }
+    let dl_res = try gdrive_download_file(gd_token, item.remote_id)
+    let data: Vec<u8> = match move dl_res {
+        .Ok(bs) => move bs
+        .Err(GDriveError { status, message }) => {
+            if status == 401 && try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx) {
+                match (try gdrive_download_file(gd_token, item.remote_id)) {
+                    .Ok(bs2) => move bs2
+                    .Err(GDriveError { message: m2, .. }) => {
+                        let _ = evt_tx.try_send(.Toast { text: m2, is_error: true })
+                        return false
+                    }
+                }
+            } else {
+                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                return false
+            }
+        }
+    }
+    std.sys.Fs.make_dir_all(vault_dir) catch { std.sys.IoError { .. } => {} }
+    let local_path = std.path.join(vault_dir, sanitize_name(item.name))
+    std.sys.Fs.write(local_path, data) catch {
+        std.sys.IoError { .. } => return false
+    }
+    let _ = update_file_local_path(mut db, item.id, local_path)
+    item.local_path = local_path
+    true
+}
+
+priv fn backend_worker(
+    db_path: str,
+    vault_dir: str,
+    gd_client_id: str,
+    gd_client_secret: str,
+    cmd_ch: std.sync.Channel<WorkerCmd>,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+    dav_stop: std.sync.Shared<std.sync.Atomic<bool>>,
+    tg_chat_id: std.sync.Shared<std.sync.Atomic<i64>>,
+    tg_client_id: std.sync.Shared<std.sync.Atomic<i32>>,
+) needs {
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Process,
+    http.Client,
+    TdTransport,
+} {
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        _ => {
+            let _ = evt_tx.try_send(.Toast { text: "Failed to open SQLite database", is_error: true })
+            return
+        }
+    }
+    let _ = init_vfs_schema(mut db) catch { _ => () }
+    seed_welcome_vault(mut db, vault_dir)
+
+    // Load tokens from SQLite settings (never blocks on unsigned macOS Keychain prompts).
+    let gd_token: str = "".clone()
+    if get_setting(mut db, "gdrive_access_token") is .Some(v) {
+        gd_token = v.clone()
+    }
+    let gd_refresh: str = "".clone()
+    if get_setting(mut db, "gdrive_refresh_token") is .Some(v) {
+        gd_refresh = v.clone()
+    }
+    let tg_bot_token: str = "".clone()
+    if get_setting(mut db, "tg_bot_token") is .Some(v) {
+        tg_bot_token = v.clone()
+    }
+    let tg_bot_chat: str = "".clone()
+    if get_setting(mut db, "tg_bot_chat_id") is .Some(v) {
+        tg_bot_chat = v.clone()
+    }
+    let tg_bot_label: str = "Telegram Bot".clone()
+    if get_setting(mut db, "tg_bot_label") is .Some(v) {
+        if !v.is_empty() {
+            tg_bot_label = v.clone()
+        }
+    }
+
+    let last_provider: Provider = .All
+    let last_folder: i64 = 0
+    let last_search: str = ""
+    let next_job_id: u64 = 1
+
+    reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+
+    if !tg_bot_token.is_empty() && !tg_bot_chat.is_empty() {
+        let _ = evt_tx.try_send(.TgBotState { connected: true, label: tg_bot_label.clone() })
+    }
+
+    if !gd_token.is_empty() || !gd_refresh.is_empty() {
+        let _ = evt_tx.try_send(.GdState { connected: true, label: "Google Account" })
+        if gd_token.is_empty() && !gd_refresh.is_empty() {
+            let _ = try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+        }
+        fetch_and_emit_gd_about(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+        let _ = sync_gd_folder(mut db, 0, "root", mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+        reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+    }
+
+    loop {
+        let cmd = cmd_ch.recv() catch {
+            std.sync.ChannelClosed => break
+        }
+        match move cmd {
+            .Reload { provider, folder_id, search } => {
+                last_provider = provider
+                last_folder = folder_id
+                last_search = search.clone()
+                reload_snapshot(mut db, provider, folder_id, search, evt_tx)
+            }
+            .ImportFiles { provider, folder_id, paths } => {
+                for src in move paths {
+                    let name = base_filename(src)
+                    let t0 = std.perf.now_ns()
+                    let (vault_path, sz) = copy_file_to_vault(src, vault_dir, name)
+                    let sz_u64: u64 = if sz > 0 { sz.to_u64() } else { 0 }
+                    let mime = detect_mime(name)
+                    let jid = next_job_id
+                    next_job_id += 1
+                    let _ = evt_tx.try_send(.TransferUpdate {
+                        job: TransferJob {
+                            id: jid
+                            name: name.clone()
+                            provider: provider.clone()
+                            is_upload: true
+                            done_bytes: 0
+                            total_bytes: sz_u64
+                            speed_bps: 0
+                            eta_secs: 0
+                            status: "Uploading"
+                            active: true
+                            keep_ticks: 0
+                        }
+                    })
+                    let remote_id = "".clone()
+                    let chat_id: i64 = 0
+                    let msg_id: i64 = 0
+                    let upload_ok = true
+                    let final_speed: u64 = 0
+                    if provider == "telegram" {
+                        if !tg_bot_token.is_empty() && !tg_bot_chat.is_empty() {
+                            let payload = std.sys.Fs.read(vault_path) catch { std.sys.IoError { .. } => [] }
+                            let bot_res = try tg_bot_upload_with_progress(
+                                tg_bot_token,
+                                tg_bot_chat,
+                                name,
+                                payload.view_of(),
+                            ) { p =>
+                                let now = std.perf.now_ns()
+                                let elapsed = if now >= t0 { now - t0 } else { 0 }
+                                let (bps, eta) = compute_speed_and_eta(p.0, p.1, elapsed)
+                                final_speed = bps
+                                let _ = evt_tx.try_send(.TransferUpdate {
+                                    job: TransferJob {
+                                        id: jid
+                                        name: name.clone()
+                                        provider: "telegram"
+                                        is_upload: true
+                                        done_bytes: p.0
+                                        total_bytes: p.1
+                                        speed_bps: bps
+                                        eta_secs: eta
+                                        status: "Uploading"
+                                        active: true
+                                        keep_ticks: 0
+                                    }
+                                })
+                            }
+                            match move bot_res {
+                                .Ok(res) => {
+                                    remote_id = res.remote_ids
+                                    msg_id = std.num.parse_i64(res.msg_ids.split(",")[0]) catch { _ => 0 }
+                                    chat_id = std.num.parse_i64(tg_bot_chat) catch { _ => 0 }
+                                }
+                                .Err(TgBotError { message }) => {
+                                    let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                                    upload_ok = false
+                                }
+                            }
+                        } else {
+                            let cid = tg_client_id.with { a => a.load(.Acquire) }
+                            let ch = tg_chat_id.with { a => a.load(.Acquire) }
+                            if cid > 0 && ch != 0 {
+                                let _ = TdTransport.send(cid, td_cmd_upload_document(ch, vault_path, name))
+                                chat_id = ch
+                            } else {
+                                let _ = evt_tx.try_send(.Toast { text: "Connect Telegram Bot (or TDLib) first", is_error: true })
+                                upload_ok = false
+                            }
+                        }
+                    } else if provider == "gdrive" {
+                        if gd_token.is_empty() && gd_refresh.is_empty() {
+                            let _ = evt_tx.try_send(.Toast { text: "Google Drive not connected — sign in first", is_error: true })
+                            upload_ok = false
+                        } else {
+                            let parent_remote = if get_folder_by_id(mut db, folder_id) is .Some(fd) {
+                                if fd.provider == "gdrive" && !fd.remote_id.is_empty() { fd.remote_id } else { "root" }
+                            } else {
+                                "root"
+                            }
+                            let payload = std.sys.Fs.read(vault_path) catch { std.sys.IoError { .. } => [] }
+                            let up_res = try gdrive_upload_resumable_with_progress(
+                                gd_token,
+                                parent_remote,
+                                name,
+                                mime,
+                                payload.view_of(),
+                            ) { p =>
+                                let now = std.perf.now_ns()
+                                let elapsed = if now >= t0 { now - t0 } else { 0 }
+                                let (bps, eta) = compute_speed_and_eta(p.0, p.1, elapsed)
+                                final_speed = bps
+                                let _ = evt_tx.try_send(.TransferUpdate {
+                                    job: TransferJob {
+                                        id: jid
+                                        name: name.clone()
+                                        provider: "gdrive"
+                                        is_upload: true
+                                        done_bytes: p.0
+                                        total_bytes: p.1
+                                        speed_bps: bps
+                                        eta_secs: eta
+                                        status: "Uploading"
+                                        active: true
+                                        keep_ticks: 0
+                                    }
+                                })
+                            }
+                            match move up_res {
+                                .Ok(entry) => {
+                                    remote_id = entry.id
+                                }
+                                .Err(GDriveError { status, message }) => {
+                                    if status == 401 && try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx) {
+                                        match (try gdrive_upload_resumable_with_progress(
+                                            gd_token,
+                                            parent_remote,
+                                            name,
+                                            mime,
+                                            payload.view_of(),
+                                        ) { p =>
+                                            let now = std.perf.now_ns()
+                                            let elapsed = if now >= t0 { now - t0 } else { 0 }
+                                            let (bps, eta) = compute_speed_and_eta(p.0, p.1, elapsed)
+                                            final_speed = bps
+                                            let _ = evt_tx.try_send(.TransferUpdate {
+                                                job: TransferJob {
+                                                    id: jid
+                                                    name: name.clone()
+                                                    provider: "gdrive"
+                                                    is_upload: true
+                                                    done_bytes: p.0
+                                                    total_bytes: p.1
+                                                    speed_bps: bps
+                                                    eta_secs: eta
+                                                    status: "Uploading"
+                                                    active: true
+                                                    keep_ticks: 0
+                                                }
+                                            })
+                                        }) {
+                                            .Ok(entry2) => { remote_id = entry2.id }
+                                            .Err(GDriveError { message: m2, .. }) => {
+                                                let _ = evt_tx.try_send(.Toast { text: m2, is_error: true })
+                                                upload_ok = false
+                                            }
+                                        }
+                                    } else {
+                                        let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                                        upload_ok = false
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let now = std.perf.now_ns()
+                        let elapsed = if now >= t0 { now - t0 } else { 0 }
+                        let (bps, _eta) = compute_speed_and_eta(sz_u64, sz_u64, elapsed)
+                        final_speed = bps
+                    }
+                    if upload_ok {
+                        let _ = insert_file(
+                            mut db,
+                            FileItem {
+                                id: 0
+                                provider: provider.clone()
+                                folder_id
+                                remote_id
+                                remote_chat_id: chat_id
+                                remote_msg_id: msg_id
+                                name: name.clone()
+                                mime
+                                size_bytes: sz
+                                local_path: vault_path
+                                starred: false
+                                updated_at: "2026-12-31"
+                            },
+                        ) catch { _ => 0 }
+                        let _ = evt_tx.try_send(.Toast { text: "Uploaded $name", is_error: false })
+                    }
+                    let done_now = if upload_ok { sz_u64 } else { 0 }
+                    let _ = evt_tx.try_send(.TransferUpdate {
+                        job: TransferJob {
+                            id: jid
+                            name: name.clone()
+                            provider: provider.clone()
+                            is_upload: true
+                            done_bytes: done_now
+                            total_bytes: sz_u64
+                            speed_bps: final_speed
+                            eta_secs: 0
+                            status: if upload_ok { "Completed" } else { "Failed" }
+                            active: false
+                            keep_ticks: 55
+                        }
+                    })
+                }
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .CreateFolder { provider, parent_id, name } => {
+                let remote_id = if provider == "gdrive" && !gd_token.is_empty() {
+                    let parent_remote = if get_folder_by_id(mut db, parent_id) is .Some(fd) {
+                        if fd.provider == "gdrive" && !fd.remote_id.is_empty() { fd.remote_id } else { "root" }
+                    } else {
+                        "root"
+                    }
+                    match (try gdrive_create_folder(gd_token, parent_remote, name)) {
+                        .Ok(id) => id
+                        .Err(GDriveError { status, message }) => {
+                            if status == 401 && try_refresh_gd(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx) {
+                                gdrive_create_folder(gd_token, parent_remote, name) catch { _ => "" }
+                            } else {
+                                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                                ""
+                            }
+                        }
+                    }
+                } else {
+                    ""
+                }
+                let _ = create_folder(mut db, provider, parent_id, name, remote_id) catch { _ => 0 }
+                let _ = evt_tx.try_send(.Toast { text: "Created folder \"$name\"", is_error: false })
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .RenameFile { file_id, new_name } => {
+                let _ = rename_file(mut db, file_id, new_name)
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .RenameFolder { folder_id, new_name } => {
+                let _ = rename_folder(mut db, folder_id, new_name)
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .ToggleStar { file_id } => {
+                let _ = toggle_star(mut db, file_id)
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .DeleteFile { file_id } => {
+                if get_file_by_id(mut db, file_id) is .Some(item) {
+                    if item.provider == "gdrive" && !item.remote_id.is_empty() && !gd_token.is_empty() {
+                        let _ = gdrive_trash_file(gd_token, item.remote_id) catch { _ => () }
+                    } else if item.provider == "telegram" && item.remote_msg_id > 0 && !tg_bot_token.is_empty() && !tg_bot_chat.is_empty() {
+                        tg_bot_delete_messages(tg_bot_token, tg_bot_chat, "${item.remote_msg_id}")
+                    }
+                }
+                let _ = delete_file(mut db, file_id)
+                let _ = evt_tx.try_send(.Toast { text: "File removed", is_error: false })
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .DeleteFolder { folder_id } => {
+                let _ = delete_folder(mut db, folder_id)
+                let _ = evt_tx.try_send(.Toast { text: "Folder removed", is_error: false })
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .LoadPreview { file_id } => {
+                if get_file_by_id(mut db, file_id) is .Some(item) {
+                    let _ = ensure_local_copy(mut db, vault_dir, mut item, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, tg_bot_token, evt_tx)
+                    let prev = build_preview(item)
+                    let _ = evt_tx.try_send(.PreviewReady { preview: move prev })
+                }
+            }
+            .ExportFile { file_id, dest_path } => {
+                if get_file_by_id(mut db, file_id) is .Some(item) {
+                    if ensure_local_copy(mut db, vault_dir, mut item, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, tg_bot_token, evt_tx) {
+                        let data = std.sys.Fs.read(item.local_path) catch { std.sys.IoError { .. } => [] }
+                        let _ = std.sys.Fs.write(dest_path, data) catch { std.sys.IoError { .. } => () }
+                        let _ = evt_tx.try_send(.Toast { text: "Saved ${item.name}", is_error: false })
+                    } else {
+                        let _ = evt_tx.try_send(.Toast { text: "Could not download ${item.name}", is_error: true })
+                    }
+                }
+            }
+            .QuickLook { file_id } => {
+                if get_file_by_id(mut db, file_id) is .Some(item) {
+                    let _ = ensure_local_copy(mut db, vault_dir, mut item, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, tg_bot_token, evt_tx)
+                    if !open_quicklook(item.local_path) {
+                        let _ = evt_tx.try_send(.Toast { text: "No local copy for QuickLook yet", is_error: true })
+                    }
+                }
+            }
+            .TgInit { api_id, api_hash } => {
+                let parsed_id = std.num.parse_i64(api_id.trim()) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow => 0
+                }
+                if parsed_id <= 0 || api_hash.trim().is_empty() {
+                    let _ = evt_tx.try_send(.Toast { text: "Enter a valid numeric API ID and API Hash", is_error: true })
+                } else {
+                    std.sys.Fs.make_dir_all(TD_DB_DIR) catch { std.sys.IoError { .. } => {} }
+                    std.sys.Fs.make_dir_all(TD_FILES_DIR) catch { std.sys.IoError { .. } => {} }
+                    let _ = TdTransport.execute(td_cmd_quiet_logs())
+                    let cid = tg_client_id.with { a => a.load(.Acquire) }
+                    if cid <= 0 {
+                        cid = TdTransport.create()
+                        tg_client_id.with { a => a.store(cid, .Release) }
+                    }
+                    let _ = TdTransport.send(cid, td_cmd_set_params(parsed_id, api_hash.trim(), TD_DB_DIR, TD_FILES_DIR))
+                    let _ = evt_tx.try_send(.Toast { text: "TDLib initialized — connecting to Telegram...", is_error: false })
+                }
+            }
+            .TgSendPhone { phone } => {
+                let cid = tg_client_id.with { a => a.load(.Acquire) }
+                if cid > 0 {
+                    let _ = TdTransport.send(cid, td_cmd_send_phone(phone.trim()))
+                }
+            }
+            .TgSendCode { code } => {
+                let cid = tg_client_id.with { a => a.load(.Acquire) }
+                if cid > 0 {
+                    let _ = TdTransport.send(cid, td_cmd_send_code(code.trim()))
+                }
+            }
+            .TgSendPassword { password } => {
+                let cid = tg_client_id.with { a => a.load(.Acquire) }
+                if cid > 0 {
+                    let _ = TdTransport.send(cid, td_cmd_send_password(password))
+                }
+            }
+            .TgSync => {
+                let cid = tg_client_id.with { a => a.load(.Acquire) }
+                let ch = tg_chat_id.with { a => a.load(.Acquire) }
+                if cid > 0 && ch != 0 {
+                    let _ = TdTransport.send(cid, td_cmd_get_history(ch, 50))
+                    let _ = evt_tx.try_send(.Toast { text: "Syncing Telegram Saved Messages...", is_error: false })
+                }
+            }
+            .TgLogout => {
+                let cid = tg_client_id.with { a => a.load(.Acquire) }
+                if cid > 0 {
+                    let _ = TdTransport.send(cid, td_cmd_logout())
+                }
+                tg_chat_id.with { a => a.store(0, .Release) }
+                let _ = evt_tx.try_send(.TgState { stage: .Disconnected, label: "Not connected" })
+            }
+            .TgBotDetectChat { token } => {
+                let _ = evt_tx.try_send(.TgBotDetecting { active: true })
+                let found = tg_bot_detect_latest_chat(token) catch {
+                    TgBotError { message } => {
+                        let _ = evt_tx.try_send(.TgBotDetecting { active: false })
+                        let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                        ("", "")
+                    }
+                }
+                let _ = evt_tx.try_send(.TgBotDetecting { active: false })
+                if !found.0.is_empty() {
+                    let _ = evt_tx.try_send(.TgBotDetectedChat { chat_id: found.0.clone(), title: found.1.clone() })
+                    let _ = evt_tx.try_send(.Toast { text: "Found chat: ${found.1} (${found.0})", is_error: false })
+                }
+            }
+            .TgBotConnect { token, chat_id } => {
+                let clean_tok = token.trim().clone()
+                let clean_chat = chat_id.trim().clone()
+                let bot_name = tg_bot_get_me(clean_tok) catch {
+                    TgBotError { message } => {
+                        let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                        ""
+                    }
+                }
+                if !bot_name.is_empty() {
+                    if clean_chat.is_empty() {
+                        let detected = tg_bot_detect_latest_chat(clean_tok) catch {
+                            TgBotError { message } => {
+                                let _ = evt_tx.try_send(.Toast { text: message, is_error: true })
+                                ("", "")
+                            }
+                        }
+                        if !detected.0.is_empty() {
+                            clean_chat = detected.0.clone()
+                        }
+                    }
+                    if !clean_chat.is_empty() {
+                        tg_bot_token = clean_tok
+                        tg_bot_chat = clean_chat
+                        tg_bot_label = bot_name.clone()
+                        set_setting(mut db, "tg_bot_token", tg_bot_token)
+                        set_setting(mut db, "tg_bot_chat_id", tg_bot_chat)
+                        set_setting(mut db, "tg_bot_label", tg_bot_label)
+                        let _ = evt_tx.try_send(.TgBotState { connected: true, label: bot_name })
+                        let _ = evt_tx.try_send(.CloseModal)
+                        let _ = evt_tx.try_send(.Toast { text: "Telegram Bot connected! Ready to upload.", is_error: false })
+                    }
+                }
+            }
+            .TgBotDisconnect => {
+                tg_bot_token = "".clone()
+                tg_bot_chat = "".clone()
+                tg_bot_label = "Not connected".clone()
+                set_setting(mut db, "tg_bot_token", "")
+                set_setting(mut db, "tg_bot_chat_id", "")
+                set_setting(mut db, "tg_bot_label", "")
+                let _ = evt_tx.try_send(.TgBotState { connected: false, label: "Not connected" })
+                let _ = evt_tx.try_send(.Toast { text: "Telegram Bot disconnected", is_error: false })
+            }
+            .GdAuthComplete { access_token, refresh_token } => {
+                gd_token = access_token.clone()
+                if !refresh_token.is_empty() {
+                    gd_refresh = refresh_token.clone()
+                }
+                persist_gd_tokens(mut db, gd_token, refresh_token)
+                let _ = evt_tx.try_send(.GdState { connected: true, label: "Google Account" })
+                let _ = evt_tx.try_send(.CloseModal)
+                let _ = evt_tx.try_send(.Toast { text: "Google Drive connected — syncing...", is_error: false })
+                fetch_and_emit_gd_about(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+                let _ = sync_gd_folder(mut db, 0, "root", mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+                reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+            }
+            .GdSync => {
+                if gd_token.is_empty() && gd_refresh.is_empty() {
+                    let _ = evt_tx.try_send(.Toast { text: "Connect Google Drive first", is_error: true })
+                } else {
+                    fetch_and_emit_gd_about(mut db, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+                    let _ = sync_gd_folder(mut db, 0, "root", mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+                    reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+                }
+            }
+            .GdSyncFolder { folder_id, remote_folder_id } => {
+                if !gd_token.is_empty() || !gd_refresh.is_empty() {
+                    let _ = sync_gd_folder(mut db, folder_id, remote_folder_id, mut gd_token, gd_refresh, gd_client_id, gd_client_secret, evt_tx)
+                    reload_snapshot(mut db, last_provider, last_folder, last_search, evt_tx)
+                }
+            }
+            .GdLogout => {
+                gd_token = "".clone()
+                gd_refresh = "".clone()
+                set_setting(mut db, "gdrive_access_token", "")
+                set_setting(mut db, "gdrive_refresh_token", "")
+                let _ = evt_tx.try_send(.GdState { connected: false, label: "Not connected" })
+                let _ = evt_tx.try_send(.Toast { text: "Google Drive disconnected", is_error: false })
+            }
+            .SetWebDav { enabled } => {
+                if enabled {
+                    dav_stop.with { a => a.store(false, .Release) }
+                    let _ = evt_tx.try_send(.WebDavState { running: true, url: "http://127.0.0.1:$WEBDAV_PORT" })
+                } else {
+                    dav_stop.with { a => a.store(true, .Release) }
+                    let _ = evt_tx.try_send(.WebDavState { running: false, url: "http://127.0.0.1:$WEBDAV_PORT" })
+                    let _ = evt_tx.try_send(.Toast { text: "WebDAV drive stopped", is_error: false })
+                }
+            }
+            .Shutdown => break
+        }
+    }
+
+    bsqlite.Database.close(move db)
+}
+
+priv fn release_preview_image(mut r: ui.app.Runner<ui.app.Main, Msg>, old_id: ui.ImageId) needs { ui.WindowHost } {
+    if !old_id.is_none() {
+        if r.find_slot(ui.app.MAIN) is .Some(slot) {
+            let leased = r.take_slot(slot)
+            if move leased is .Some(lw) {
+                lw.sh.release_image(old_id)
+                r.restore_slot(slot, move lw)
+            }
+        }
+    }
+}
+
+priv fn upload_preview_image(mut r: ui.app.Runner<ui.app.Main, Msg>, pixels: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    if r.find_slot(ui.app.MAIN) is .Some(slot) {
+        let leased = r.take_slot(slot)
+        if move leased is .Some(lw) {
+            let img_id = lw.sh.upload_image(pixels, w, h)
+            r.restore_slot(slot, move lw)
+            return img_id
+        }
+    }
+    ui.ImageId.none()
+}
+
+priv struct PendingRgba {
+    file_id: i64
+    width: u64
+    height: u64
+    format_label: str
+    pixels: Vec<u8>
+}
+
+pub fn handle_ui_local(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .ToggleTheme => { s.dark = !s.dark; false }
+        .ToggleInspector => { s.inspector_open = !s.inspector_open; false }
+        .SetViewMode(m) => { s.view_mode = m; false }
+        .SelectFolder(id) => { s.selected_folder_id = id; false }
+        .OpenNewFolder => { s.modal = .NewFolder; s.modal_input = ""; false }
+        .OpenRename => {
+            if find_selected_file(s) is .Some(f) {
+                s.modal = .Rename
+                s.modal_input = f.name
+            }
+            false
+        }
+        .CloseModal => { s.modal = .None; s.modal_input = ""; false }
+        .ModalInputChanged(txt) => { s.modal_input = txt.clone(); false }
+        .OpenConnectTelegram => { s.modal = .ConnectTelegram; false }
+        .OpenConnectGDrive => { s.modal = .ConnectGDrive; false }
+        .SetTgMode(m) => { s.tg_mode = m; false }
+        .TgBotTokenChanged(txt) => { s.tg_bot_token = txt.clone(); false }
+        .TgBotChatIdChanged(txt) => { s.tg_bot_chat_id = txt.clone(); false }
+        .DismissTransfer(id) => {
+            s.transfers.retain { j => j.id != id }
+            false
+        }
+        .TgApiIdChanged(txt) => { s.tg_api_id = txt.clone(); false }
+        .TgApiHashChanged(txt) => { s.tg_api_hash = txt.clone(); false }
+        .TgPhoneChanged(txt) => { s.tg_phone = txt.clone(); false }
+        .TgCodeChanged(txt) => { s.tg_code = txt.clone(); false }
+        .TgPasswordChanged(txt) => { s.tg_password = txt.clone(); false }
+        .DismissToast => { s.toast = .None; false }
+        _ => true
+    }
+}
+
+priv fn run_gdrive_diagnostic() -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    http.Client,
+} {
+    let oauth_cfg = load_gd_oauth_config()
+    let has_oauth = !oauth_cfg.client_id.is_empty() && !oauth_cfg.client_secret.is_empty()
+    std.sys.Stdio.eprintln("diagnose: oauth_configured=$has_oauth")
+    let db = bsqlite.Database.open_rw(DB_FILENAME) catch {
+        _ => {
+            std.sys.Stdio.eprintln("diagnose: failed to open nimbus.db")
+            return 2u8
+        }
+    }
+    defer bsqlite.Database.close(move db)
+    let _ = init_vfs_schema(mut db) catch { _ => () }
+
+    let token: str = "".clone()
+    if get_setting(mut db, "gdrive_access_token") is .Some(v) {
+        token = v.clone()
+    }
+    let refresh: str = "".clone()
+    if get_setting(mut db, "gdrive_refresh_token") is .Some(v) {
+        refresh = v.clone()
+    }
+    let has_tok = !token.is_empty()
+    let has_ref = !refresh.is_empty()
+    std.sys.Stdio.eprintln("diagnose: has_access_token=$has_tok has_refresh_token=$has_ref")
+
+    if !has_tok && !has_ref {
+        // Verify real HTTPS/TLS 1.3 connectivity to www.googleapis.com even without a saved token.
+        let probe_res = try gdrive_about("invalid_probe_token")
+        match probe_res {
+            .Ok(_) => {
+                std.sys.Stdio.eprintln("diagnose: unexpected 200 on invalid probe token")
+                return 1u8
+            }
+            .Err(GDriveError { status, message }) => {
+                if status == 401 {
+                    std.sys.Stdio.eprintln("diagnose: HTTPS TLS 1.3 to www.googleapis.com OK (HTTP 401 expected without token); ready for sign-in")
+                    return 0u8
+                }
+                std.sys.Stdio.eprintln("diagnose: probe failed: $message")
+                return 1u8
+            }
+        }
+    }
+    if !has_tok && has_ref {
+        if !has_oauth {
+            std.sys.Stdio.eprintln("diagnose: missing oauth.local.json or env vars for token refresh")
+            return 1u8
+        }
+        let fresh = refresh_gdrive_token(oauth_cfg.client_id, oauth_cfg.client_secret, refresh) catch {
+            GDriveError { message, .. } => {
+                std.sys.Stdio.eprintln("diagnose: refresh failed: $message")
+                return 1u8
+            }
+        }
+        token = fresh
+        std.sys.Stdio.eprintln("diagnose: refreshed access token ok")
+    }
+
+    let about = gdrive_about(token) catch {
+        GDriveError { status, message } => {
+            if status == 401 && has_ref && has_oauth {
+                let fresh = refresh_gdrive_token(oauth_cfg.client_id, oauth_cfg.client_secret, refresh) catch {
+                    GDriveError { message: m2, .. } => {
+                        std.sys.Stdio.eprintln("diagnose: 401 refresh failed: $m2")
+                        return 1u8
+                    }
+                }
+                token = fresh
+                gdrive_about(token) catch {
+                    GDriveError { message: m3, .. } => {
+                        std.sys.Stdio.eprintln("diagnose: about retry failed: $m3")
+                        return 1u8
+                    }
+                }
+            } else {
+                std.sys.Stdio.eprintln("diagnose: about failed: $message")
+                return 1u8
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("diagnose: account=${about.user_label} used=${format_bytes(about.used_bytes)} limit=${format_bytes(about.limit_bytes)}")
+
+    let entries = gdrive_list_folder(token, "root") catch {
+        GDriveError { message, .. } => {
+            std.sys.Stdio.eprintln("diagnose: list root failed: $message")
+            return 1u8
+        }
+    }
+    let folders: u64 = 0
+    let files: u64 = 0
+    for e in entries {
+        if e.is_folder { folders += 1 } else { files += 1 }
+    }
+    std.sys.Stdio.eprintln("diagnose: OK root folders=$folders files=$files")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.DnsLookup,
+        tls.awslc.Sys,
+        tls.awslc.Live,
+        http.Client.Live,
+        ui.desktop.Host.Live,
+        TdSys,
+        TdTransport.Live,
+        ui.WindowHost,
+    } {
+        let args = std.os.args()
+        for arg in args {
+            if arg == "--diagnose-gdrive" {
+                return run_gdrive_diagnostic()
+            }
+        }
+
+        let s = State {}
+        let oauth_cfg = load_gd_oauth_config()
+        let bg_gd_id = oauth_cfg.client_id.clone()
+        let bg_gd_sec = oauth_cfg.client_secret.clone()
+        let oauth_gd_id = oauth_cfg.client_id
+        let oauth_gd_sec = oauth_cfg.client_secret
+        let pending_logo = load_brand_logo(BRAND_LOGO_PATH)
+        let logo_uploaded = false
+        let cmd_ch = std.sync.Channel.new<WorkerCmd>(64)
+        let evt_ch = std.sync.Channel.new<WorkerEvent>(128)
+        let oauth_ch = std.sync.Channel.new<u8>(4)
+        let cmd_tx = cmd_ch.sink()
+        let cmd_tx_oauth = cmd_tx.share()
+        let evt_tx = evt_ch.sink()
+        let evt_tx_td = evt_tx.share()
+        let evt_tx_oauth = evt_tx.share()
+        let dav_evt_tx = evt_tx.share()
+        let oauth_tx = oauth_ch.sink()
+
+        let dav_stop = std.sync.Shared.new_atomic<bool>(true)
+        let dav_stop_bg = dav_stop.share()
+        let dav_stop_srv = dav_stop.share()
+        let tg_chat_id = std.sync.Shared.new_atomic<i64>(0)
+        let tg_chat_td = tg_chat_id.share()
+        let tg_client_id = std.sync.Shared.new_atomic<i32>(0)
+        let tg_client_td = tg_client_id.share()
+        let app_stop = std.sync.Shared.new_atomic<bool>(false)
+        let app_stop_td = app_stop.share()
+        let oauth_cancel = std.sync.Shared.new_atomic<bool>(false)
+        let oauth_cancel_w = oauth_cancel.share()
+
+        let rc: u8 = 0
+        scope {
+            let bg_task = fork {
+                backend_worker(
+                    DB_FILENAME,
+                    VAULT_DIR,
+                    bg_gd_id,
+                    bg_gd_sec,
+                    cmd_ch,
+                    evt_tx,
+                    dav_stop_bg,
+                    tg_chat_id,
+                    tg_client_id,
+                )
+            }
+            let td_task = fork {
+                td_pump_worker(
+                    DB_FILENAME,
+                    evt_tx_td,
+                    app_stop_td,
+                    tg_chat_td,
+                    tg_client_td,
+                )
+            }
+            let oauth_task = fork {
+                oauth_worker(oauth_ch, oauth_cancel_w, oauth_gd_id, oauth_gd_sec, cmd_tx_oauth, evt_tx_oauth)
+            }
+            let dav_cmd_ch = std.sync.Channel.new<u8>(4)
+            let dav_cmd_tx = dav_cmd_ch.sink()
+            let dav_task = fork {
+                loop {
+                    let msg_b = dav_cmd_ch.recv() catch {
+                        std.sync.ChannelClosed => break
+                    }
+                    if msg_b == 1 {
+                        serve_webdav_loop(DB_FILENAME, VAULT_DIR, WEBDAV_PORT, dav_stop_srv, dav_evt_tx)
+                    }
+                }
+            }
+
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer r.close()
+            let cur_img_id = ui.ImageId.none()
+            let pending_rgba: Option<PendingRgba> = .None
+            let pending_release_img = false
+
+            while r.next(
+                mut s,
+                { cur, mut sh =>
+                    sh.window_with(
+                        ui.app.MAIN,
+                        "Nimbus — Cloud Studio",
+                        ui.app.WindowSpec {
+                            kind: .Standard {
+                                initial_size: ui.Size { w: 1320.0, h: 820.0 }
+                                min: .Some(ui.Size { w: 960.0, h: 620.0 })
+                                toolbar: .Unified { sidebar_w: 256.0 }
+                            }
+                            theme: if cur.dark { .Dark } else { .Light }
+                        },
+                    )
+                    sh.every("events", std.time.millis(60), .DrainEvents)
+                },
+                { _win, cur, mut v => draw(cur, mut v) },
+                { mut st, move msg, mut cmds =>
+                    match move msg {
+                        .DrainEvents => {
+                            st.tick_seq += 1
+                            tick_transfers(mut st.transfers)
+                            if st.toast is .Some(t) {
+                                if t.ttl_ticks <= 1 {
+                                    st.toast = .None
+                                } else {
+                                    st.toast = .Some(ToastMsg { text: t.text.clone(), is_error: t.is_error, ttl_ticks: t.ttl_ticks - 1 })
+                                }
+                            }
+                            for _ in 0..24u64 {
+                                let polled = evt_ch.try_recv()
+                                if move polled is .Ok(ev) {
+                                    match move ev {
+                                        .Loaded { provider, folder_id, breadcrumbs, folders, files, summary } => {
+                                            st.provider = provider
+                                            st.current_folder_id = folder_id
+                                            st.breadcrumbs = breadcrumbs.clone()
+                                            st.folders = folders.clone()
+                                            st.files = files.clone()
+                                            st.summary = summary
+                                        }
+                                        .PreviewReady { preview } => {
+                                            match move preview {
+                                                .Rgba { file_id, width, height, format_label, pixels } => {
+                                                    if file_id == st.selected_file_id {
+                                                        pending_rgba = .Some(PendingRgba {
+                                                            file_id
+                                                            width
+                                                            height
+                                                            format_label: format_label.clone()
+                                                            pixels: pixels.clone()
+                                                        })
+                                                    }
+                                                }
+                                                .Text { file_id, title, body, is_code } => {
+                                                    if file_id == st.selected_file_id {
+                                                        pending_release_img = true
+                                                        pending_rgba = .None
+                                                        st.preview = .Text { title: title.clone(), body: body.clone(), is_code }
+                                                    }
+                                                }
+                                                .Pdf { file_id, pages, excerpt } => {
+                                                    if file_id == st.selected_file_id {
+                                                        pending_release_img = true
+                                                        pending_rgba = .None
+                                                        st.preview = .Pdf { pages, excerpt: excerpt.clone() }
+                                                    }
+                                                }
+                                                .Binary { file_id, detail } => {
+                                                    if file_id == st.selected_file_id {
+                                                        pending_release_img = true
+                                                        pending_rgba = .None
+                                                        st.preview = .Binary { detail: detail.clone() }
+                                                    }
+                                                }
+                                                .Empty => {
+                                                    st.preview = .Empty
+                                                }
+                                            }
+                                        }
+                                        .TransferUpdate { job } => {
+                                            upsert_transfer(mut st.transfers, job.clone())
+                                        }
+                                        .TgState { stage, label } => {
+                                            st.tg_stage = stage
+                                            st.tg_account_label = label.clone()
+                                        }
+                                        .TgBotState { connected, label } => {
+                                            st.tg_bot_connected = connected
+                                            st.tg_bot_label = label.clone()
+                                        }
+                                        .TgBotDetectedChat { chat_id, .. } => {
+                                            st.tg_bot_chat_id = chat_id.clone()
+                                        }
+                                        .TgBotDetecting { active } => {
+                                            st.tg_detecting_chat = active
+                                        }
+                                        .GdState { connected, label } => {
+                                            st.gd_connected = connected
+                                            st.gd_account_label = label.clone()
+                                        }
+                                        .GdConnecting { active } => {
+                                            st.gd_connecting = active
+                                        }
+                                        .GdQuota { used, limit, label } => {
+                                            st.gd_account_label = label.clone()
+                                            st.summary.gd_quota = limit
+                                            if st.summary.gd_bytes < used {
+                                                st.summary.gd_bytes = used
+                                            }
+                                        }
+                                        .OpenUrl { url } => {
+                                            let _ = ui.desktop.open_url(url) catch { _ => () }
+                                        }
+                                        .CloseModal => {
+                                            st.modal = .None
+                                            st.modal_input = ""
+                                        }
+                                        .WebDavState { running, url } => {
+                                            st.webdav_running = running
+                                            st.webdav_url = url.clone()
+                                        }
+                                        .Toast { text, is_error } => {
+                                            st.toast = .Some(ToastMsg { text: text.clone(), is_error, ttl_ticks: 85 })
+                                        }
+                                        .NeedsReload => {
+                                            let _ = cmd_tx.try_send(.Reload {
+                                                provider: st.provider
+                                                folder_id: st.current_folder_id
+                                                search: st.search_query.clone()
+                                            })
+                                        }
+                                    }
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        .SelectProvider(p) => {
+                            st.provider = p
+                            st.current_folder_id = 0
+                            st.selected_file_id = 0
+                            st.search_query = ""
+                            st.preview = .Empty
+                            let _ = cmd_tx.try_send(.Reload { provider: p, folder_id: 0, search: "" })
+                            if p is .GDrive && st.gd_connected {
+                                let _ = cmd_tx.try_send(.GdSync)
+                            }
+                        }
+                        .OpenFolder(fid) => {
+                            st.current_folder_id = fid
+                            st.selected_file_id = 0
+                            st.search_query = ""
+                            st.preview = .Empty
+                            let _ = cmd_tx.try_send(.Reload { provider: st.provider, folder_id: fid, search: "" })
+                            for fd in st.folders {
+                                if fd.id == fid && fd.provider == "gdrive" && !fd.remote_id.is_empty() && st.gd_connected {
+                                    let _ = cmd_tx.try_send(.GdSyncFolder { folder_id: fid, remote_folder_id: fd.remote_id.clone() })
+                                }
+                            }
+                        }
+                        .GoBreadcrumb(fid) => {
+                            st.current_folder_id = fid
+                            st.selected_file_id = 0
+                            st.preview = .Empty
+                            let _ = cmd_tx.try_send(.Reload { provider: st.provider, folder_id: fid, search: "" })
+                        }
+                        .SelectFile(fid) => {
+                            st.selected_file_id = fid
+                            st.inspector_open = true
+                            st.preview = .Loading("preview")
+                            let _ = cmd_tx.try_send(.LoadPreview { file_id: fid })
+                        }
+                        .SearchChanged(txt) => {
+                            st.search_query = txt.clone()
+                            let _ = cmd_tx.try_send(.Reload {
+                                provider: st.provider
+                                folder_id: st.current_folder_id
+                                search: txt
+                            })
+                        }
+                        .ClearSearch => {
+                            st.search_query = ""
+                            let _ = cmd_tx.try_send(.Reload {
+                                provider: st.provider
+                                folder_id: st.current_folder_id
+                                search: ""
+                            })
+                        }
+                        .UploadFiles => {
+                            let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                                title: .Some("Upload to Nimbus")
+                                prompt: .Some("Upload")
+                                allows_multiple: true
+                            }) catch { _ => .None }
+                            if move picked is .Some(paths) && !paths.is_empty() {
+                                let _ = cmd_tx.try_send(.ImportFiles {
+                                    provider: upload_target_provider(st.provider)
+                                    folder_id: st.current_folder_id
+                                    paths
+                                })
+                            }
+                        }
+                        .PasteClipboard => {
+                            let paths = ui.desktop.clipboard_read_files() catch { _ => [] }
+                            if !paths.is_empty() {
+                                let _ = cmd_tx.try_send(.ImportFiles {
+                                    provider: upload_target_provider(st.provider)
+                                    folder_id: st.current_folder_id
+                                    paths
+                                })
+                            } else {
+                                st.toast = .Some(ToastMsg { text: "Copy files in Finder first, then press Cmd+V", is_error: false, ttl_ticks: 45 })
+                            }
+                        }
+                        .SubmitModal => {
+                            let val = st.modal_input.trim().clone()
+                            if !val.is_empty() {
+                                match st.modal {
+                                    .NewFolder => {
+                                        let _ = cmd_tx.try_send(.CreateFolder {
+                                            provider: upload_target_provider(st.provider)
+                                            parent_id: st.current_folder_id
+                                            name: val
+                                        })
+                                    }
+                                    .Rename => {
+                                        if st.selected_file_id > 0 {
+                                            let _ = cmd_tx.try_send(.RenameFile { file_id: st.selected_file_id, new_name: val })
+                                        } else if st.selected_folder_id > 0 {
+                                            let _ = cmd_tx.try_send(.RenameFolder { folder_id: st.selected_folder_id, new_name: val })
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            st.modal = .None
+                            st.modal_input = ""
+                        }
+                        .ToggleStarSelected => {
+                            if st.selected_file_id > 0 {
+                                let _ = cmd_tx.try_send(.ToggleStar { file_id: st.selected_file_id })
+                            }
+                        }
+                        .ToggleStarFile(fid) => {
+                            let _ = cmd_tx.try_send(.ToggleStar { file_id: fid })
+                        }
+                        .DeleteSelected => {
+                            if st.selected_file_id > 0 {
+                                let fid = st.selected_file_id
+                                st.selected_file_id = 0
+                                st.preview = .Empty
+                                let _ = cmd_tx.try_send(.DeleteFile { file_id: fid })
+                            }
+                        }
+                        .QuickLookSelected => {
+                            if st.selected_file_id > 0 {
+                                let _ = cmd_tx.try_send(.QuickLook { file_id: st.selected_file_id })
+                            }
+                        }
+                        .SaveSelectedAs => {
+                            if find_selected_file(st) is .Some(f) {
+                                let dest = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                                    title: .Some("Save Copy")
+                                    default_name: .Some(f.name)
+                                }) catch { _ => .None }
+                                if move dest is .Some(d) {
+                                    let _ = cmd_tx.try_send(.ExportFile { file_id: f.id, dest_path: d })
+                                }
+                            }
+                        }
+                        .RefreshView => {
+                            let _ = cmd_tx.try_send(.Reload {
+                                provider: st.provider
+                                folder_id: st.current_folder_id
+                                search: st.search_query.clone()
+                            })
+                            if st.tg_stage is .Ready {
+                                let _ = cmd_tx.try_send(.TgSync)
+                            }
+                            if st.gd_connected {
+                                let _ = cmd_tx.try_send(.GdSync)
+                            }
+                        }
+                        .ToggleWebDav => {
+                            let next = !st.webdav_running
+                            st.webdav_running = next
+                            let _ = cmd_tx.try_send(.SetWebDav { enabled: next })
+                            if next {
+                                dav_stop_srv.with { a => a.store(false, .Release) }
+                                let _ = dav_cmd_tx.try_send(1u8)
+                            } else {
+                                dav_stop_srv.with { a => a.store(true, .Release) }
+                            }
+                        }
+                        .OpenWebDavInFinder => {
+                            let _ = open_in_finder(st.webdav_url)
+                        }
+                        .TgConnectSubmit => {
+                            match st.tg_stage {
+                                .Disconnected | .WaitCredentials => {
+                                    let _ = cmd_tx.try_send(.TgInit { api_id: st.tg_api_id.clone(), api_hash: st.tg_api_hash.clone() })
+                                }
+                                .WaitPhone => {
+                                    let _ = cmd_tx.try_send(.TgSendPhone { phone: st.tg_phone.clone() })
+                                }
+                                .WaitCode => {
+                                    let _ = cmd_tx.try_send(.TgSendCode { code: st.tg_code.clone() })
+                                }
+                                .WaitPassword => {
+                                    let _ = cmd_tx.try_send(.TgSendPassword { password: st.tg_password.clone() })
+                                }
+                                .Ready => {
+                                    let _ = cmd_tx.try_send(.TgSync)
+                                }
+                            }
+                        }
+                        .TgSyncNow => { let _ = cmd_tx.try_send(.TgSync) }
+                        .TgDisconnect => { let _ = cmd_tx.try_send(.TgLogout) }
+                        .TgBotAutoDetect => {
+                            let _ = cmd_tx.try_send(.TgBotDetectChat { token: st.tg_bot_token.clone() })
+                        }
+                        .TgBotConnect => {
+                            let _ = cmd_tx.try_send(.TgBotConnect {
+                                token: st.tg_bot_token.clone()
+                                chat_id: st.tg_bot_chat_id.clone()
+                            })
+                        }
+                        .TgBotDisconnect => {
+                            let _ = cmd_tx.try_send(.TgBotDisconnect)
+                        }
+                        .GdStartOAuth => {
+                            if !st.gd_connecting {
+                                oauth_cancel.with { a => a.store(false, .Release) }
+                                st.gd_connecting = true
+                                let _ = oauth_tx.try_send(1u8)
+                            }
+                        }
+                        .GdCancelOAuth => {
+                            oauth_cancel.with { a => a.store(true, .Release) }
+                            st.gd_connecting = false
+                        }
+                        .CloseModal => {
+                            if st.modal is .ConnectGDrive && st.gd_connecting {
+                                oauth_cancel.with { a => a.store(true, .Release) }
+                                st.gd_connecting = false
+                            }
+                            st.modal = .None
+                            st.modal_input = ""
+                        }
+                        .GdSyncNow => { let _ = cmd_tx.try_send(.GdSync) }
+                        .GdDisconnect => { let _ = cmd_tx.try_send(.GdLogout) }
+                        .Quit => cmds.quit()
+                        other => {
+                            let _ = handle_ui_local(mut st, other)
+                        }
+                    }
+                },
+            ) {
+                if !logo_uploaded {
+                    logo_uploaded = true
+                    if move pending_logo is .Some((lw, lh, px)) {
+                        s.logo_image_id = upload_preview_image(mut r, px.view_of(), lw, lh)
+                        if !s.logo_image_id.is_none() {
+                            r.invalidate(ui.app.MAIN)
+                        }
+                    }
+                    pending_logo = .None
+                }
+                if pending_release_img {
+                    release_preview_image(mut r, cur_img_id)
+            release_preview_image(mut r, s.logo_image_id)
+                    cur_img_id = ui.ImageId.none()
+                    pending_release_img = false
+                }
+                if pending_rgba is .Some(img) {
+                    let fid = img.file_id
+                    let iw = img.width
+                    let ih = img.height
+                    let flbl = img.format_label.clone()
+                    let px = img.pixels.clone()
+                    release_preview_image(mut r, cur_img_id)
+            release_preview_image(mut r, s.logo_image_id)
+                    cur_img_id = upload_preview_image(mut r, px.view_of(), iw, ih)
+                    if fid == s.selected_file_id {
+                        s.preview = .Image { width: iw, height: ih, format_label: flbl, image_id: cur_img_id }
+                        r.invalidate(ui.app.MAIN)
+                    }
+                    pending_rgba = .None
+                }
+            }
+
+            release_preview_image(mut r, cur_img_id)
+            release_preview_image(mut r, s.logo_image_id)
+            if r.has_open_error(ui.app.MAIN) {
+                rc = 2u8
+            }
+            app_stop.with { a => a.store(true, .Release) }
+            dav_stop.with { a => a.store(true, .Release) }
+            oauth_cancel.with { a => a.store(true, .Release) }
+            let _ = cmd_tx.try_send(.Shutdown)
+            std.sync.Channel.close(cmd_ch)
+            std.sync.Channel.close(evt_ch)
+            std.sync.Channel.close(oauth_ch)
+            std.sync.Channel.close(dav_cmd_ch)
+            std.tasks.Task.join_ok(move bg_task)
+            std.tasks.Task.join_ok(move td_task)
+            std.tasks.Task.join_ok(move oauth_task)
+            std.tasks.Task.join_ok(move dav_task)
+            std.sync.Sink.release(move dav_cmd_tx)
+            std.sync.Channel.release(move dav_cmd_ch)
+        }
+        std.sync.Shared.release_atomic(move app_stop)
+        std.sync.Shared.release_atomic(move app_stop_td)
+        std.sync.Shared.release_atomic(move oauth_cancel)
+        std.sync.Shared.release_atomic(move oauth_cancel_w)
+        std.sync.Shared.release_atomic(move dav_stop)
+        std.sync.Shared.release_atomic(move dav_stop_bg)
+        std.sync.Shared.release_atomic(move dav_stop_srv)
+        std.sync.Shared.release_atomic(move tg_chat_id)
+        std.sync.Shared.release_atomic(move tg_chat_td)
+        std.sync.Shared.release_atomic(move tg_client_id)
+        std.sync.Shared.release_atomic(move tg_client_td)
+        std.sync.Sink.release(move cmd_tx)
+        std.sync.Sink.release(move cmd_tx_oauth)
+        std.sync.Sink.release(move evt_tx)
+        std.sync.Sink.release(move evt_tx_td)
+        std.sync.Sink.release(move evt_tx_oauth)
+        std.sync.Sink.release(move dav_evt_tx)
+        std.sync.Sink.release(move oauth_tx)
+        std.sync.Channel.release(move cmd_ch)
+        std.sync.Channel.release(move evt_ch)
+        std.sync.Channel.release(move oauth_ch)
+        rc
+    }
+}

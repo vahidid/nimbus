@@ -1,0 +1,587 @@
+namespace nimbus
+
+priv fn val_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    let .Some(v) = rows.cell(row, col) else { return 0 }
+    bsqlite.OwnedVal.as_i64(v) ?? 0
+}
+
+priv fn val_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    let .Some(v) = rows.cell(row, col) else { return "" }
+    match bsqlite.OwnedVal.as_str(v) {
+        .Some(s) => s.clone()
+        .None => ""
+    }
+}
+
+priv fn row_to_folder(rows: bsqlite.RowSet, row: u64) -> FolderItem {
+    FolderItem {
+        id: val_i64(rows, row, 0)
+        provider: val_str(rows, row, 1)
+        parent_id: val_i64(rows, row, 2)
+        remote_id: val_str(rows, row, 3)
+        name: val_str(rows, row, 4)
+    }
+}
+
+priv fn row_to_file(rows: bsqlite.RowSet, row: u64) -> FileItem {
+    FileItem {
+        id: val_i64(rows, row, 0)
+        provider: val_str(rows, row, 1)
+        folder_id: val_i64(rows, row, 2)
+        remote_id: val_str(rows, row, 3)
+        remote_chat_id: val_i64(rows, row, 4)
+        remote_msg_id: val_i64(rows, row, 5)
+        name: val_str(rows, row, 6)
+        mime: val_str(rows, row, 7)
+        size_bytes: val_i64(rows, row, 8)
+        local_path: val_str(rows, row, 9)
+        starred: val_i64(rows, row, 10) != 0
+        updated_at: val_str(rows, row, 11)
+    }
+}
+
+pub fn init_vfs_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(
+        """
+        CREATE TABLE IF NOT EXISTS folders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            parent_id INTEGER NOT NULL DEFAULT 0,
+            remote_id TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            folder_id INTEGER NOT NULL DEFAULT 0,
+            remote_id TEXT NOT NULL DEFAULT '',
+            remote_chat_id INTEGER NOT NULL DEFAULT 0,
+            remote_msg_id INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            local_path TEXT NOT NULL DEFAULT '',
+            starred INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        """,
+    )?
+}
+
+pub fn seed_welcome_vault(mut db: bsqlite.Database, vault_dir: str) needs { std.sys.Fs } {
+    let existing = db.query("SELECT COUNT(*) FROM folders") catch {
+        _ => return
+    }
+    if val_i64(existing, 0, 0) > 0 {
+        return
+    }
+    std.sys.Fs.make_dir_all(vault_dir) catch {
+        std.sys.IoError { .. } => {}
+    }
+    let docs_id = create_folder(mut db, "local", 0, "Documents", "") catch {
+        _ => return
+    }
+    let _ = create_folder(mut db, "local", 0, "Media", "") catch {
+        _ => 0
+    }
+    let _ = create_folder(mut db, "local", 0, "Workspace", "") catch {
+        _ => 0
+    }
+
+    let welcome_md =
+        """
+        # Welcome to Nimbus Cloud Studio
+
+        A native GPU cloud file manager written in **Blood**.
+
+        ## Backends
+        - **Telegram Personal Account (TDLib / MTProto)** — up to 2 GB / 4 GB native files
+        - **Google Drive API v3 (AWS-LC TLS 1.3)** — OAuth 2.0 + resumable uploads
+        - **Local Vault (SQLite / bsqlite)** — instant offline folders & fuzzy search
+        - **WebDAV System Drive** — toggle in the sidebar, then press Cmd+K in Finder:
+          `http://127.0.0.1:47890`
+
+        ## Shortcuts
+        - `Cmd+U` — Upload files with native macOS picker
+        - `Cmd+V` — Paste files copied in Finder
+        - `Cmd+N` — Create folder
+        - `Cmd+R` — Refresh & sync active cloud
+        """
+    let md_path = std.path.join(vault_dir, "Welcome.md")
+    std.sys.write_text(md_path, welcome_md) catch {
+        std.sys.IoError { .. } => {}
+    }
+    let _ = insert_file(
+        mut db,
+        FileItem {
+            id: 0
+            provider: "local"
+            folder_id: docs_id
+            remote_id: ""
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "Welcome.md"
+            mime: "text/markdown"
+            size_bytes: welcome_md.len().to_i64()
+            local_path: md_path
+            starred: true
+            updated_at: "2026-12-31"
+        },
+    ) catch {
+        _ => 0
+    }
+
+    let config_json =
+        """
+        {
+          "app": "Nimbus",
+          "engine": "Blood 0.0.28 + Metal GPU",
+          "backends": ["telegram-tdlib", "google-drive-v3", "local-sqlite"],
+          "webdav": "http://127.0.0.1:47890"
+        }
+        """
+    let json_path = std.path.join(vault_dir, "nimbus-manifest.json")
+    std.sys.write_text(json_path, config_json) catch {
+        std.sys.IoError { .. } => {}
+    }
+    let _ = insert_file(
+        mut db,
+        FileItem {
+            id: 0
+            provider: "local"
+            folder_id: 0
+            remote_id: ""
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "nimbus-manifest.json"
+            mime: "application/json"
+            size_bytes: config_json.len().to_i64()
+            local_path: json_path
+            starred: false
+            updated_at: "2026-12-31"
+        },
+    ) catch {
+        _ => 0
+    }
+}
+
+pub fn create_folder(mut db: bsqlite.Database, provider: str, parent_id: i64, name: str, remote_id: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let clean = sanitize_name(name)
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(provider),
+        bsqlite.OwnedVal.Int(parent_id),
+        bsqlite.OwnedVal.text(remote_id),
+        bsqlite.OwnedVal.text(clean),
+    ]
+    let _ = db.exec_params(
+        "INSERT INTO folders (provider, parent_id, remote_id, name) VALUES (?, ?, ?, ?)",
+        params.view_of(),
+    )?
+    db.last_insert_rowid()
+}
+
+pub fn insert_file(mut db: bsqlite.Database, item: FileItem) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(item.provider),
+        bsqlite.OwnedVal.Int(item.folder_id),
+        bsqlite.OwnedVal.text(item.remote_id),
+        bsqlite.OwnedVal.Int(item.remote_chat_id),
+        bsqlite.OwnedVal.Int(item.remote_msg_id),
+        bsqlite.OwnedVal.text(sanitize_name(item.name)),
+        bsqlite.OwnedVal.text(item.mime),
+        bsqlite.OwnedVal.Int(item.size_bytes),
+        bsqlite.OwnedVal.text(item.local_path),
+        bsqlite.OwnedVal.Int(if item.starred { 1 } else { 0 }),
+        bsqlite.OwnedVal.text(item.updated_at),
+    ]
+    let _ = db.exec_params(
+        "INSERT INTO files (provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params.view_of(),
+    )?
+    db.last_insert_rowid()
+}
+
+pub fn list_folders(mut db: bsqlite.Database, provider: Provider, parent_id: i64) -> Vec<FolderItem> needs { std.sys.Fs } {
+    if provider is .Starred {
+        return []
+    }
+    let rows = match provider {
+        .All => {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(parent_id)]
+            db.query_params(
+                "SELECT id, provider, parent_id, remote_id, name FROM folders WHERE parent_id = ? ORDER BY name ASC",
+                p.view_of(),
+            ) catch { _ => return [] }
+        }
+        _ => {
+            let p: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(provider_key(provider)),
+                bsqlite.OwnedVal.Int(parent_id),
+            ]
+            db.query_params(
+                "SELECT id, provider, parent_id, remote_id, name FROM folders WHERE provider = ? AND parent_id = ? ORDER BY name ASC",
+                p.view_of(),
+            ) catch { _ => return [] }
+        }
+    }
+    let out: Vec<FolderItem> = []
+    for i in 0..rows.len() {
+        out.push(row_to_folder(rows, i))
+    }
+    out
+}
+
+pub fn list_files(mut db: bsqlite.Database, provider: Provider, folder_id: i64) -> Vec<FileItem> needs { std.sys.Fs } {
+    let rows = match provider {
+        .Starred => db.query(
+            "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE starred = 1 ORDER BY name ASC",
+        ) catch { _ => return [] }
+        .All => {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(folder_id)]
+            db.query_params(
+                "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE folder_id = ? ORDER BY name ASC",
+                p.view_of(),
+            ) catch { _ => return [] }
+        }
+        _ => {
+            let p: Vec<bsqlite.OwnedVal> = [
+                bsqlite.OwnedVal.text(provider_key(provider)),
+                bsqlite.OwnedVal.Int(folder_id),
+            ]
+            db.query_params(
+                "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE provider = ? AND folder_id = ? ORDER BY name ASC",
+                p.view_of(),
+            ) catch { _ => return [] }
+        }
+    }
+    let out: Vec<FileItem> = []
+    for i in 0..rows.len() {
+        out.push(row_to_file(rows, i))
+    }
+    out
+}
+
+pub fn search_files(mut db: bsqlite.Database, provider: Provider, query: str) -> Vec<FileItem> needs { std.sys.Fs } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let rows = match provider {
+        .All => db.query(
+            "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files",
+        ) catch { _ => return [] }
+        .Starred => db.query(
+            "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE starred = 1",
+        ) catch { _ => return [] }
+        _ => {
+            let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(provider_key(provider))]
+            db.query_params(
+                "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE provider = ?",
+                p.view_of(),
+            ) catch { _ => return [] }
+        }
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let scored: Vec<(i64, FileItem)> = []
+    for i in 0..rows.len() {
+        let item = row_to_file(rows, i)
+        if matcher.score_only(trimmed, item.name) is .Some(sc) {
+            scored.push((sc, move item))
+        }
+    }
+    scored.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<FileItem> = []
+    for pair in move scored {
+        out.push(pair.1)
+    }
+    out
+}
+
+pub fn get_folder_by_id(mut db: bsqlite.Database, id: i64) -> Option<FolderItem> needs { std.sys.Fs } {
+    if id <= 0 {
+        return .None
+    }
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(id)]
+    let rows = db.query_params(
+        "SELECT id, provider, parent_id, remote_id, name FROM folders WHERE id = ?",
+        p.view_of(),
+    ) catch {
+        _ => return .None
+    }
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(row_to_folder(rows, 0))
+}
+
+pub fn get_file_by_id(mut db: bsqlite.Database, id: i64) -> Option<FileItem> needs { std.sys.Fs } {
+    if id <= 0 {
+        return .None
+    }
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(id)]
+    let rows = db.query_params(
+        "SELECT id, provider, folder_id, remote_id, remote_chat_id, remote_msg_id, name, mime, size_bytes, local_path, starred, updated_at FROM files WHERE id = ?",
+        p.view_of(),
+    ) catch {
+        _ => return .None
+    }
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(row_to_file(rows, 0))
+}
+
+pub fn breadcrumbs(mut db: bsqlite.Database, folder_id: i64) -> Vec<FolderItem> needs { std.sys.Fs } {
+    let rev: Vec<FolderItem> = []
+    let cur = folder_id
+    for _ in 0..32u64 {
+        if cur <= 0 {
+            break
+        }
+        let .Some(f) = get_folder_by_id(mut db, cur) else { break }
+        cur = f.parent_id
+        rev.push(move f)
+    }
+    rev.reverse()
+    rev
+}
+
+pub fn rename_folder(mut db: bsqlite.Database, id: i64, new_name: str) -> bool needs { std.sys.Fs } {
+    let clean = sanitize_name(new_name)
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(clean), bsqlite.OwnedVal.Int(id)]
+    let n = db.exec_params("UPDATE folders SET name = ? WHERE id = ?", p.view_of()) catch {
+        _ => return false
+    }
+    n > 0
+}
+
+pub fn rename_file(mut db: bsqlite.Database, id: i64, new_name: str) -> bool needs { std.sys.Fs } {
+    let clean = sanitize_name(new_name)
+    let mime = detect_mime(clean)
+    let p: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(clean),
+        bsqlite.OwnedVal.text(mime),
+        bsqlite.OwnedVal.Int(id),
+    ]
+    let n = db.exec_params("UPDATE files SET name = ?, mime = ? WHERE id = ?", p.view_of()) catch {
+        _ => return false
+    }
+    n > 0
+}
+
+pub fn toggle_star(mut db: bsqlite.Database, file_id: i64) -> bool needs { std.sys.Fs } {
+    let .Some(f) = get_file_by_id(mut db, file_id) else { return false }
+    let next: i64 = if f.starred { 0 } else { 1 }
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(next), bsqlite.OwnedVal.Int(file_id)]
+    let _ = db.exec_params("UPDATE files SET starred = ? WHERE id = ?", p.view_of()) catch {
+        _ => return f.starred
+    }
+    next == 1
+}
+
+pub fn delete_file(mut db: bsqlite.Database, file_id: i64) -> bool needs { std.sys.Fs } {
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(file_id)]
+    let n = db.exec_params("DELETE FROM files WHERE id = ?", p.view_of()) catch {
+        _ => return false
+    }
+    n > 0
+}
+
+pub fn delete_folder(mut db: bsqlite.Database, folder_id: i64) -> bool needs { std.sys.Fs } {
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(folder_id)]
+    let _ = db.exec_params("DELETE FROM files WHERE folder_id = ?", p.view_of()) catch {
+        _ => 0
+    }
+    let _ = db.exec_params("DELETE FROM folders WHERE parent_id = ?", p.view_of()) catch {
+        _ => 0
+    }
+    let n = db.exec_params("DELETE FROM folders WHERE id = ?", p.view_of()) catch {
+        _ => return false
+    }
+    n > 0
+}
+
+pub fn file_exists_by_remote(mut db: bsqlite.Database, provider: str, remote_id: str) -> bool needs { std.sys.Fs } {
+    if remote_id.is_empty() {
+        return false
+    }
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(provider), bsqlite.OwnedVal.text(remote_id)]
+    let rows = db.query_params(
+        "SELECT id FROM files WHERE provider = ? AND remote_id = ? LIMIT 1",
+        p.view_of(),
+    ) catch {
+        _ => return false
+    }
+    rows.len() > 0
+}
+
+pub fn folder_id_by_remote(mut db: bsqlite.Database, provider: str, parent_id: i64, remote_id: str) -> Option<i64> needs { std.sys.Fs } {
+    if remote_id.is_empty() {
+        return .None
+    }
+    let p: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(provider),
+        bsqlite.OwnedVal.Int(parent_id),
+        bsqlite.OwnedVal.text(remote_id),
+    ]
+    let rows = db.query_params(
+        "SELECT id FROM folders WHERE provider = ? AND parent_id = ? AND remote_id = ? LIMIT 1",
+        p.view_of(),
+    ) catch {
+        _ => return .None
+    }
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(val_i64(rows, 0, 0))
+}
+
+pub fn update_file_local_path(mut db: bsqlite.Database, file_id: i64, local_path: str) -> bool needs { std.sys.Fs } {
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(local_path), bsqlite.OwnedVal.Int(file_id)]
+    let n = db.exec_params("UPDATE files SET local_path = ? WHERE id = ?", p.view_of()) catch {
+        _ => return false
+    }
+    n > 0
+}
+
+pub fn set_setting(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs } {
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)]
+    let _ = db.exec_params(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        p.view_of(),
+    ) catch {
+        _ => 0
+    }
+}
+
+pub fn get_setting(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } {
+    let p: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+    let rows = db.query_params("SELECT value FROM settings WHERE key = ?", p.view_of()) catch {
+        _ => return .None
+    }
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(val_str(rows, 0, 0))
+}
+
+pub fn compute_storage_summary(mut db: bsqlite.Database) -> StorageSummary needs { std.sys.Fs } {
+    let out = StorageSummary {}
+    let rows = db.query(
+        "SELECT provider, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files GROUP BY provider",
+    ) catch {
+        _ => return out
+    }
+    for i in 0..rows.len() {
+        let prov = val_str(rows, i, 0)
+        let cnt = val_i64(rows, i, 1)
+        let bytes = val_i64(rows, i, 2)
+        let c_u: u64 = if cnt > 0 { cnt.to_u64() } else { 0 }
+        let b_u: u64 = if bytes > 0 { bytes.to_u64() } else { 0 }
+        match prov {
+            "telegram" => { out.tg_count = c_u; out.tg_bytes = b_u }
+            "gdrive" => { out.gd_count = c_u; out.gd_bytes = b_u }
+            "local" => { out.local_count = c_u; out.local_bytes = b_u }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub enum DavEntry {
+    RootDir
+    ProviderDir { provider: Provider, name: str }
+    Folder { item: FolderItem }
+    File { item: FileItem }
+}
+
+priv fn split_dav_segments(raw_path: str) -> Vec<str> {
+    let q_ix = raw_path.find("?") catch { std.NotFound => raw_path.len() }
+    let path_only = raw_path[..q_ix].clone()
+    let parts = path_only.split("/")
+    let out: Vec<str> = []
+    for seg in parts {
+        let decoded = seg.replace("%20", " ")
+        let clean = decoded.trim()
+        if !clean.is_empty() && clean != "." && clean != ".." {
+            out.push(clean)
+        }
+    }
+    out
+}
+
+priv fn find_child_folder(mut db: bsqlite.Database, provider: Provider, parent_id: i64, name: str) -> Option<FolderItem> needs { std.sys.Fs } {
+    let folders = list_folders(mut db, provider, parent_id)
+    for f in move folders {
+        if f.name == name {
+            return .Some(move f)
+        }
+    }
+    .None
+}
+
+priv fn find_child_file(mut db: bsqlite.Database, provider: Provider, folder_id: i64, name: str) -> Option<FileItem> needs { std.sys.Fs } {
+    let files = list_files(mut db, provider, folder_id)
+    for f in move files {
+        if f.name == name {
+            return .Some(move f)
+        }
+    }
+    .None
+}
+
+pub fn dav_provider_from_segment(seg: str) -> Option<Provider> {
+    match seg {
+        "Local Vault" => .Some(.Local)
+        "Telegram" => .Some(.Telegram)
+        "Google Drive" => .Some(.GDrive)
+        _ => .None
+    }
+}
+
+pub fn resolve_dav_path(mut db: bsqlite.Database, raw_path: str) -> Option<DavEntry> needs { std.sys.Fs } {
+    let segs = split_dav_segments(raw_path)
+    if segs.is_empty() {
+        return .Some(.RootDir)
+    }
+    let .Some(prov) = dav_provider_from_segment(segs[0]) else { return .None }
+    if segs.len() == 1 {
+        return .Some(.ProviderDir { provider: prov, name: segs[0].clone() })
+    }
+    let cur_folder: i64 = 0
+    for i in 1..segs.len() {
+        let is_last = i + 1 == segs.len()
+        if find_child_folder(mut db, prov, cur_folder, segs[i]) is .Some(folder) {
+            if is_last {
+                return .Some(.Folder { item: move folder })
+            }
+            cur_folder = folder.id
+        } else if is_last {
+            if find_child_file(mut db, prov, cur_folder, segs[i]) is .Some(file) {
+                return .Some(.File { item: move file })
+            }
+            return .None
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn resolve_dav_parent(mut db: bsqlite.Database, raw_path: str) -> Option<(Provider, i64, str)> needs { std.sys.Fs } {
+    let segs = split_dav_segments(raw_path)
+    if segs.len() < 2 {
+        return .None
+    }
+    let .Some(prov) = dav_provider_from_segment(segs[0]) else { return .None }
+    let parent_id: i64 = 0
+    for i in 1..(segs.len() - 1) {
+        let .Some(folder) = find_child_folder(mut db, prov, parent_id, segs[i]) else { return .None }
+        parent_id = folder.id
+    }
+    .Some((prov, parent_id, segs[segs.len() - 1].clone()))
+}

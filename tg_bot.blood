@@ -1,0 +1,282 @@
+namespace nimbus
+
+pub const TG_BOT_CHUNK_BYTES: u64 = 18_874_368
+
+pub struct TgBotError {
+    pub message: str
+}
+
+pub struct TgBotUploadResult {
+    pub remote_ids: str
+    pub msg_ids: str
+}
+
+priv fn tb_cursor_str(c: std.json.Cursor, key: str) -> str {
+    let f = c.field(key) catch { std.json.Bad { .. } => return "" }
+    f.as_str() catch { std.json.Bad { .. } => "" }
+}
+
+priv fn tb_cursor_i64(c: std.json.Cursor, key: str) -> i64 {
+    let f = c.field(key) catch { std.json.Bad { .. } => return 0 }
+    f.as_i64() catch { std.json.Bad { .. } => 0 }
+}
+
+priv fn tb_cursor_bool(c: std.json.Cursor, key: str) -> bool {
+    let f = c.field(key) catch { std.json.Bad { .. } => return false }
+    f.as_bool() catch { std.json.Bad { .. } => false }
+}
+
+priv fn tb_esc_header_val(s: str) -> str {
+    s.replace("\"", "'").replace("\r", "").replace("\n", "")
+}
+
+pub fn build_multipart_document(
+    boundary: str,
+    chat_id: str,
+    filename: str,
+    caption: str,
+    file_bytes: [u8],
+) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(file_bytes.len() + 512)
+    out.push_str("--$boundary\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n")
+    out.push_str("$chat_id\r\n")
+    if !caption.is_empty() {
+        out.push_str("--$boundary\r\n")
+        out.push_str("Content-Disposition: form-data; name=\"caption\"\r\n\r\n")
+        out.push_str("$caption\r\n")
+    }
+    let safe_name = tb_esc_header_val(filename)
+    out.push_str("--$boundary\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"document\"; filename=\"$safe_name\"\r\n")
+    out.push_str("Content-Type: application/octet-stream\r\n\r\n")
+    out.push_bytes(file_bytes)
+    out.push_str("\r\n--$boundary--\r\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn tg_bot_get_me(token: str) -> str needs { http.Client } fails { TgBotError } {
+    let clean = token.trim()
+    if clean.is_empty() {
+        fail TgBotError { message: "Bot token is empty" }
+    }
+    let url = "https://api.telegram.org/bot$clean/getMe"
+    let req = http.ClientRequest.get(url)
+    let resp = http.Client.execute(req) catch {
+        err => fail TgBotError { message: "Telegram request failed: ${err.describe()}" }
+    }
+    let txt = resp.text() catch {
+        err => fail TgBotError { message: "Telegram decode failed: ${err.describe()}" }
+    }
+    let bs = std.bytes.of_str(txt)
+    let root = std.json.Cursor.new(bs.view_of())
+    if !tb_cursor_bool(root, "ok") {
+        let desc = tb_cursor_str(root, "description")
+        fail TgBotError { message: if desc.is_empty() { "Invalid bot token (HTTP ${resp.status})" } else { desc } }
+    }
+    let res = root.field("result") catch {
+        std.json.Bad { .. } => fail TgBotError { message: "Missing getMe result" }
+    }
+    let uname = tb_cursor_str(res, "username")
+    if !uname.is_empty() {
+        return "@$uname"
+    }
+    let fname = tb_cursor_str(res, "first_name")
+    if !fname.is_empty() { fname } else { "Telegram Bot" }
+}
+
+priv fn extract_chat_from_update(upd: std.json.Cursor) -> Option<(str, str)> {
+    let keys: [str; 3] = ["channel_post", "message", "my_chat_member"]
+    for k in keys {
+        if (try upd.field(k)) is .Ok(msg) {
+            if (try msg.field("chat")) is .Ok(chat) {
+                let cid = tb_cursor_i64(chat, "id")
+                if cid != 0 {
+                    let title = tb_cursor_str(chat, "title")
+                    let uname = tb_cursor_str(chat, "username")
+                    let fname = tb_cursor_str(chat, "first_name")
+                    let lbl = if !title.is_empty() {
+                        title
+                    } else if !uname.is_empty() {
+                        "@$uname"
+                    } else if !fname.is_empty() {
+                        fname
+                    } else {
+                        "Chat $cid"
+                    }
+                    return .Some(("$cid", lbl))
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn tg_bot_detect_latest_chat(token: str) -> (str, str) needs { http.Client } fails { TgBotError } {
+    let clean = token.trim()
+    let url = "https://api.telegram.org/bot$clean/getUpdates?limit=25"
+    let req = http.ClientRequest.get(url)
+    let resp = http.Client.execute(req) catch {
+        err => fail TgBotError { message: "getUpdates failed: ${err.describe()}" }
+    }
+    let txt = resp.text() catch {
+        err => fail TgBotError { message: "getUpdates decode failed: ${err.describe()}" }
+    }
+    let bs = std.bytes.of_str(txt)
+    let root = std.json.Cursor.new(bs.view_of())
+    if !tb_cursor_bool(root, "ok") {
+        let desc = tb_cursor_str(root, "description")
+        fail TgBotError { message: if desc.is_empty() { "getUpdates failed (HTTP ${resp.status})" } else { desc } }
+    }
+    let arr = root.field("result") catch {
+        std.json.Bad { .. } => fail TgBotError { message: "No updates found yet. Send a message to your bot or post in your channel first." }
+    }
+    let last_found: Option<(str, str)> = .None
+    for _ in 0..50u64 {
+        let maybe_u = arr.next_elem() catch { _ => break }
+        let .Some(upd) = maybe_u else { break }
+        if extract_chat_from_update(upd) is .Some(pair) {
+            last_found = .Some(pair)
+        }
+    }
+    let .Some(result) = last_found else {
+        fail TgBotError { message: "No chat found. Add the bot as admin in a private channel and send any message, then click Auto-detect." }
+    }
+    result
+}
+
+pub fn tg_bot_upload_with_progress(
+    token: str,
+    chat_id: str,
+    filename: str,
+    data: [u8],
+    on_progress: |(u64, u64)| -> (),
+) -> TgBotUploadResult needs { http.Client } fails { TgBotError } {
+    let clean_tok = token.trim()
+    let clean_chat = chat_id.trim()
+    if clean_tok.is_empty() || clean_chat.is_empty() {
+        fail TgBotError { message: "Telegram Bot token and Chat ID are required" }
+    }
+    let total = data.len()
+    let parts_total: u64 = if total == 0 {
+        1
+    } else {
+        (total + TG_BOT_CHUNK_BYTES - 1) / TG_BOT_CHUNK_BYTES
+    }
+    let remote_ids: Vec<str> = []
+    let msg_ids: Vec<str> = []
+    let url = "https://api.telegram.org/bot$clean_tok/sendDocument"
+    let boundary = "----NimbusBloodBoundary7MA4YWxkTrZu0gW"
+
+    let offset: u64 = 0
+    for part_ix in 0..parts_total {
+        let end = if offset + TG_BOT_CHUNK_BYTES < total { offset + TG_BOT_CHUNK_BYTES } else { total }
+        let part_name = if parts_total == 1 {
+            filename.clone()
+        } else {
+            "${filename}.part${part_ix + 1}"
+        }
+        let caption = if parts_total == 1 {
+            filename.clone()
+        } else {
+            "$filename (${part_ix + 1}/$parts_total)"
+        }
+        let body = build_multipart_document(boundary, clean_chat, part_name, caption, data[offset..end])
+        let req = http.ClientRequest.post(url)
+            .with_bytes_body(move body)
+            .with_header("content-type", "multipart/form-data; boundary=$boundary") catch {
+                _ => fail TgBotError { message: "Invalid multipart header" }
+            }
+        let resp = http.Client.execute(req) catch {
+            err => fail TgBotError { message: "Telegram upload failed: ${err.describe()}" }
+        }
+        let txt = resp.text() catch {
+            err => fail TgBotError { message: "Telegram response decode failed: ${err.describe()}" }
+        }
+        let bs = std.bytes.of_str(txt)
+        let root = std.json.Cursor.new(bs.view_of())
+        if !tb_cursor_bool(root, "ok") {
+            let desc = tb_cursor_str(root, "description")
+            fail TgBotError { message: if desc.is_empty() { "Telegram upload failed (HTTP ${resp.status})" } else { desc } }
+        }
+        let res = root.field("result") catch {
+            std.json.Bad { .. } => fail TgBotError { message: "Missing sendDocument result" }
+        }
+        let mid = tb_cursor_i64(res, "message_id")
+        let doc = res.field("document") catch {
+            std.json.Bad { .. } => fail TgBotError { message: "Missing document in Telegram response" }
+        }
+        let fid = tb_cursor_str(doc, "file_id")
+        if fid.is_empty() {
+            fail TgBotError { message: "Telegram did not return a file_id" }
+        }
+        remote_ids.push(fid)
+        msg_ids.push("$mid")
+        offset = end
+        on_progress((offset, total))
+    }
+
+    TgBotUploadResult {
+        remote_ids: std.text.join(remote_ids, ",")
+        msg_ids: std.text.join(msg_ids, ",")
+    }
+}
+
+pub fn tg_bot_download_file(token: str, remote_ids: str) -> Vec<u8> needs { http.Client } fails { TgBotError } {
+    let clean_tok = token.trim()
+    let combined: std.bytes.Bytes = std.bytes.Bytes.new()
+    for fid_raw in remote_ids.split(",") {
+        let fid = fid_raw.trim()
+        if fid.is_empty() {
+            continue
+        }
+        let meta_url = "https://api.telegram.org/bot$clean_tok/getFile?file_id=$fid"
+        let meta_req = http.ClientRequest.get(meta_url)
+        let meta_resp = http.Client.execute(meta_req) catch {
+            err => fail TgBotError { message: "getFile failed: ${err.describe()}" }
+        }
+        let meta_txt = meta_resp.text() catch {
+            err => fail TgBotError { message: "getFile decode failed: ${err.describe()}" }
+        }
+        let bs = std.bytes.of_str(meta_txt)
+        let root = std.json.Cursor.new(bs.view_of())
+        if !tb_cursor_bool(root, "ok") {
+            let desc = tb_cursor_str(root, "description")
+            fail TgBotError { message: if desc.is_empty() { "getFile failed" } else { desc } }
+        }
+        let res = root.field("result") catch {
+            std.json.Bad { .. } => fail TgBotError { message: "Missing getFile result" }
+        }
+        let fpath = tb_cursor_str(res, "file_path")
+        if fpath.is_empty() {
+            fail TgBotError { message: "Missing file_path in getFile response" }
+        }
+        let dl_url = "https://api.telegram.org/file/bot$clean_tok/$fpath"
+        let dl_resp = http.Client.execute(http.ClientRequest.get(dl_url)) catch {
+            err => fail TgBotError { message: "Telegram download failed: ${err.describe()}" }
+        }
+        if dl_resp.status < 200 || dl_resp.status >= 300 {
+            fail TgBotError { message: "Telegram download HTTP ${dl_resp.status}" }
+        }
+        combined.push_bytes(dl_resp.body.view_of())
+    }
+    std.bytes.Bytes.into_vec(move combined)
+}
+
+pub fn tg_bot_delete_messages(token: str, chat_id: str, msg_ids: str) needs { http.Client } {
+    let clean_tok = token.trim()
+    let clean_chat = chat_id.trim()
+    if clean_tok.is_empty() || clean_chat.is_empty() || msg_ids.is_empty() {
+        return
+    }
+    let url = "https://api.telegram.org/bot$clean_tok/deleteMessage"
+    for mid_raw in msg_ids.split(",") {
+        let mid = mid_raw.trim()
+        if mid.is_empty() {
+            continue
+        }
+        let body = "{\"chat_id\":\"$clean_chat\",\"message_id\":$mid}"
+        let req = http.ClientRequest.post(url).with_json_body(body)
+        let _ = http.Client.execute(req) catch { _ => continue }
+    }
+}

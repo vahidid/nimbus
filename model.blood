@@ -1,0 +1,601 @@
+namespace nimbus
+
+pub const APP_NAME: str = "Nimbus"
+pub const APP_VERSION: str = "0.1.0"
+pub const DB_FILENAME: str = "nimbus.db"
+pub const VAULT_DIR: str = "nimbus_vault"
+pub const TD_DB_DIR: str = "nimbus_tdlib/db"
+pub const TD_FILES_DIR: str = "nimbus_tdlib/files"
+pub const WEBDAV_PORT: u16 = 47890
+pub const KEYCHAIN_SERVICE: str = "dev.nimbus.cloud"
+pub const OAUTH_PORT: u16 = 47891
+pub const OAUTH_LOCAL_CONFIG: str = "oauth.local.json"
+pub const BRAND_LOGO_PATH: str = "assets/logo.png"
+pub const MAX_TEXT_PREVIEW: u64 = 12_288
+
+@derive(std.Json, Eq)
+pub struct OAuthAppConfig {
+    pub client_id: str = ""
+    pub client_secret: str = ""
+}
+pub const MAX_THUMB_W: u32 = 380
+pub const MAX_THUMB_H: u32 = 240
+
+@derive(Copy, Eq)
+pub enum Provider {
+    All
+    Telegram
+    GDrive
+    Local
+    Starred
+}
+
+@derive(Copy, Eq)
+pub enum ViewMode {
+    Grid
+    List
+}
+
+@derive(Copy, Eq)
+pub enum ModalKind {
+    None
+    ConnectTelegram
+    ConnectGDrive
+    NewFolder
+    Rename
+}
+
+@derive(Copy, Eq)
+pub enum TgMode {
+    Bot
+    Personal
+}
+
+@derive(Copy, Eq)
+pub enum TgAuthStage {
+    Disconnected
+    WaitCredentials
+    WaitPhone
+    WaitCode
+    WaitPassword
+    Ready
+}
+
+pub struct FolderItem {
+    pub id: i64
+    pub provider: str
+    pub parent_id: i64
+    pub remote_id: str
+    pub name: str
+}
+
+pub struct FileItem {
+    pub id: i64
+    pub provider: str
+    pub folder_id: i64
+    pub remote_id: str
+    pub remote_chat_id: i64
+    pub remote_msg_id: i64
+    pub name: str
+    pub mime: str
+    pub size_bytes: i64
+    pub local_path: str
+    pub starred: bool
+    pub updated_at: str
+}
+
+pub struct TransferJob {
+    pub id: u64
+    pub name: str
+    pub provider: str
+    pub is_upload: bool
+    pub done_bytes: u64
+    pub total_bytes: u64
+    pub speed_bps: u64 = 0
+    pub eta_secs: u64 = 0
+    pub status: str
+    pub active: bool
+    pub keep_ticks: u64 = 0
+}
+
+pub enum PreviewContent {
+    Empty
+    Loading(str)
+    Image { width: u64, height: u64, format_label: str, image_id: ui.ImageId }
+    Text { title: str, body: str, is_code: bool }
+    Pdf { pages: u64, excerpt: str }
+    Binary { detail: str }
+}
+
+pub enum DecodedPreview {
+    Empty
+    Rgba { file_id: i64, width: u64, height: u64, format_label: str, pixels: Vec<u8> }
+    Text { file_id: i64, title: str, body: str, is_code: bool }
+    Pdf { file_id: i64, pages: u64, excerpt: str }
+    Binary { file_id: i64, detail: str }
+}
+
+@derive(Copy, Eq)
+pub struct StorageSummary {
+    pub tg_bytes: u64 = 0
+    pub tg_count: u64 = 0
+    pub gd_bytes: u64 = 0
+    pub gd_count: u64 = 0
+    pub gd_quota: u64 = 16_106_127_360
+    pub local_bytes: u64 = 0
+    pub local_count: u64 = 0
+}
+
+pub struct ToastMsg {
+    pub text: str
+    pub is_error: bool = false
+    pub ttl_ticks: u64 = 60
+}
+
+pub struct State {
+    pub dark: bool = true
+    pub provider: Provider = .All
+    pub view_mode: ViewMode = .Grid
+    pub current_folder_id: i64 = 0
+    pub breadcrumbs: Vec<FolderItem> = []
+    pub folders: Vec<FolderItem> = []
+    pub files: Vec<FileItem> = []
+    pub selected_file_id: i64 = 0
+    pub selected_folder_id: i64 = 0
+    pub inspector_open: bool = true
+    pub search_query: str = ""
+    pub preview: PreviewContent = .Empty
+    pub summary: StorageSummary = StorageSummary {}
+    pub transfers: Vec<TransferJob> = []
+    pub webdav_running: bool = false
+    pub webdav_url: str = "http://127.0.0.1:47890"
+    pub tg_mode: TgMode = .Bot
+    pub tg_stage: TgAuthStage = .Disconnected
+    pub tg_account_label: str = "Not connected"
+    pub tg_bot_token: str = ""
+    pub tg_bot_chat_id: str = ""
+    pub tg_bot_connected: bool = false
+    pub tg_bot_label: str = "Not connected"
+    pub tg_detecting_chat: bool = false
+    pub tg_api_id: str = ""
+    pub tg_api_hash: str = ""
+    pub tg_phone: str = ""
+    pub tg_code: str = ""
+    pub tg_password: str = ""
+    pub gd_connected: bool = false
+    pub gd_connecting: bool = false
+    pub gd_account_label: str = "Not connected"
+    pub modal: ModalKind = .None
+    pub modal_input: str = ""
+    pub toast: Option<ToastMsg> = .None
+    pub logo_image_id: ui.ImageId = ui.ImageId.none()
+    pub tick_seq: u64 = 0
+}
+
+@derive(Eq)
+pub enum Msg {
+    SelectProvider(Provider)
+    SetViewMode(ViewMode)
+    OpenFolder(i64)
+    GoBreadcrumb(i64)
+    SelectFile(i64)
+    SelectFolder(i64)
+    ToggleInspector
+    ToggleTheme
+    SearchChanged(str)
+    ClearSearch
+    UploadFiles
+    PasteClipboard
+    OpenNewFolder
+    OpenRename
+    SubmitModal
+    CloseModal
+    ModalInputChanged(str)
+    ToggleStarSelected
+    ToggleStarFile(i64)
+    DeleteSelected
+    QuickLookSelected
+    SaveSelectedAs
+    RefreshView
+    ToggleWebDav
+    OpenWebDavInFinder
+    OpenConnectTelegram
+    OpenConnectGDrive
+    SetTgMode(TgMode)
+    TgBotTokenChanged(str)
+    TgBotChatIdChanged(str)
+    TgBotAutoDetect
+    TgBotConnect
+    TgBotDisconnect
+    DismissTransfer(u64)
+    TgApiIdChanged(str)
+    TgApiHashChanged(str)
+    TgPhoneChanged(str)
+    TgCodeChanged(str)
+    TgPasswordChanged(str)
+    TgConnectSubmit
+    TgSyncNow
+    TgDisconnect
+    GdStartOAuth
+    GdCancelOAuth
+    GdSyncNow
+    GdDisconnect
+    DismissToast
+    DrainEvents
+    Quit
+}
+
+pub enum WorkerCmd {
+    Reload { provider: Provider, folder_id: i64, search: str }
+    ImportFiles { provider: str, folder_id: i64, paths: Vec<str> }
+    CreateFolder { provider: str, parent_id: i64, name: str }
+    RenameFile { file_id: i64, new_name: str }
+    RenameFolder { folder_id: i64, new_name: str }
+    ToggleStar { file_id: i64 }
+    DeleteFile { file_id: i64 }
+    DeleteFolder { folder_id: i64 }
+    LoadPreview { file_id: i64 }
+    ExportFile { file_id: i64, dest_path: str }
+    QuickLook { file_id: i64 }
+    TgInit { api_id: str, api_hash: str }
+    TgSendPhone { phone: str }
+    TgSendCode { code: str }
+    TgSendPassword { password: str }
+    TgSync
+    TgLogout
+    TgBotDetectChat { token: str }
+    TgBotConnect { token: str, chat_id: str }
+    TgBotDisconnect
+    GdAuthComplete { access_token: str, refresh_token: str }
+    GdSync
+    GdSyncFolder { folder_id: i64, remote_folder_id: str }
+    GdLogout
+    SetWebDav { enabled: bool }
+    Shutdown
+}
+
+pub enum WorkerEvent {
+    Loaded {
+        provider: Provider
+        folder_id: i64
+        breadcrumbs: Vec<FolderItem>
+        folders: Vec<FolderItem>
+        files: Vec<FileItem>
+        summary: StorageSummary
+    }
+    PreviewReady { preview: DecodedPreview }
+    TransferUpdate { job: TransferJob }
+    TgState { stage: TgAuthStage, label: str }
+    TgBotState { connected: bool, label: str }
+    TgBotDetectedChat { chat_id: str, title: str }
+    TgBotDetecting { active: bool }
+    GdState { connected: bool, label: str }
+    GdConnecting { active: bool }
+    GdQuota { used: u64, limit: u64, label: str }
+    OpenUrl { url: str }
+    CloseModal
+    WebDavState { running: bool, url: str }
+    Toast { text: str, is_error: bool }
+    NeedsReload
+}
+
+pub fn provider_key(p: Provider) -> str {
+    match p {
+        .All => "all"
+        .Telegram => "telegram"
+        .GDrive => "gdrive"
+        .Local => "local"
+        .Starred => "all"
+    }
+}
+
+pub fn upload_target_provider(p: Provider) -> str {
+    match p {
+        .Telegram => "telegram"
+        .GDrive => "gdrive"
+        _ => "local"
+    }
+}
+
+pub fn provider_display(key: str) -> str {
+    match key {
+        "telegram" => "Telegram"
+        "gdrive" => "Google Drive"
+        "local" => "Local Vault"
+        _ => "All Cloud"
+    }
+}
+
+pub fn short_provider_tag(key: str) -> str {
+    match key {
+        "telegram" => "TG"
+        "gdrive" => "GD"
+        "local" => "LOC"
+        _ => "ALL"
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    let kb = bytes / 1024
+    if kb < 1024 {
+        let rem = ((bytes % 1024) * 10) / 1024
+        if kb < 10 && rem > 0 {
+            return "$kb.$rem KB"
+        }
+        return "$kb KB"
+    }
+    let mb = kb / 1024
+    if mb < 1024 {
+        let rem = ((kb % 1024) * 10) / 1024
+        if mb < 100 {
+            return "$mb.$rem MB"
+        }
+        return "$mb MB"
+    }
+    let gb = mb / 1024
+    let rem = ((mb % 1024) * 10) / 1024
+    "$gb.$rem GB"
+}
+
+pub fn sanitize_name(raw: str) -> str {
+    let trimmed = raw.trim()
+    let out = ""
+    for i in 0..trimmed.len() {
+        let ch = trimmed.byte(i)
+        if ch == '/' || ch == '\\' || ch == 0 {
+            out.push("_")
+        } else {
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1)
+            b.push_byte(ch)
+            let s = b.to_str() catch {
+                std.Malformed { .. } => "_"
+            }
+            out.push(s)
+        }
+    }
+    let cleaned = out.replace("..", "_")
+    if cleaned.is_empty() {
+        "untitled"
+    } else {
+        cleaned
+    }
+}
+
+pub fn lower_ext(name: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            dot = .Some(i)
+        }
+    }
+    let .Some(ix) = dot else { return "" }
+    let tail = name[(ix + 1)..].clone()
+    std.text.ascii_lower_str(tail)
+}
+
+pub fn base_filename(path: str) -> str {
+    let slash: Option<u64> = .None
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        if ch == '/' || ch == '\\' {
+            slash = .Some(i)
+        }
+    }
+    let .Some(ix) = slash else { return path.clone() }
+    path[(ix + 1)..].clone()
+}
+
+pub fn detect_mime(name: str) -> str {
+    match lower_ext(name) {
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "webp" => "image/webp"
+        "gif" => "image/gif"
+        "bmp" => "image/bmp"
+        "svg" => "image/svg+xml"
+        "qoi" => "image/qoi"
+        "tif" | "tiff" => "image/tiff"
+        "pdf" => "application/pdf"
+        "md" | "markdown" => "text/markdown"
+        "txt" | "log" => "text/plain"
+        "json" => "application/json"
+        "toml" | "yaml" | "yml" => "text/plain"
+        "blood" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "c" | "h" | "css" | "html" | "sh" => "text/x-code"
+        "mp4" | "mov" | "mkv" | "webm" => "video/mp4"
+        "mp3" | "wav" | "flac" | "m4a" => "audio/mpeg"
+        "zip" | "tar" | "gz" | "xz" | "7z" => "application/zip"
+        _ => "application/octet-stream"
+    }
+}
+
+pub fn is_image_ext(name: str) -> bool {
+    match lower_ext(name) {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "qoi" | "tif" | "tiff" => true
+        _ => false
+    }
+}
+
+pub fn is_text_ext(name: str) -> bool {
+    match lower_ext(name) {
+        "txt" | "md" | "markdown" | "json" | "toml" | "yaml" | "yml" | "csv" | "log" | "xml" | "html" | "css" | "svg" | "env" => true
+        "blood" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "sh" | "sql" => true
+        _ => false
+    }
+}
+
+pub fn is_code_ext(name: str) -> bool {
+    match lower_ext(name) {
+        "blood" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "sh" | "sql" | "json" | "toml" | "yaml" | "yml" | "html" | "css" => true
+        _ => false
+    }
+}
+
+pub fn sf_symbol_for_file(name: str) -> str {
+    match lower_ext(name) {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "qoi" | "tif" | "tiff" => "photo.fill"
+        "pdf" => "doc.richtext.fill"
+        "md" | "markdown" | "txt" | "log" => "doc.text.fill"
+        "json" | "toml" | "yaml" | "yml" | "xml" | "blood" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "c" | "h" | "sh" | "sql" => "chevron.left.forwardslash.chevron.right"
+        "mp4" | "mov" | "mkv" | "webm" => "film.fill"
+        "mp3" | "wav" | "flac" | "m4a" => "waveform"
+        "zip" | "tar" | "gz" | "xz" | "7z" => "doc.zipper"
+        _ => "doc.fill"
+    }
+}
+
+pub fn file_accent_color(name: str) -> ui.Color {
+    match lower_ext(name) {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "qoi" | "tif" | "tiff" => ui.Color.from_rgb(0x38bdf8u32, 1.0)
+        "pdf" => ui.Color.from_rgb(0xf43f5eu32, 1.0)
+        "md" | "markdown" | "txt" | "log" => ui.Color.from_rgb(0xa78bfau32, 1.0)
+        "json" | "toml" | "yaml" | "yml" | "blood" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "c" | "h" | "sh" | "sql" => ui.Color.from_rgb(0x10b981u32, 1.0)
+        "mp4" | "mov" | "mkv" | "webm" => ui.Color.from_rgb(0xf97316u32, 1.0)
+        "mp3" | "wav" | "flac" | "m4a" => ui.Color.from_rgb(0xec4899u32, 1.0)
+        "zip" | "tar" | "gz" | "xz" | "7z" => ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        _ => ui.Color.from_rgb(0x94a3b8u32, 1.0)
+    }
+}
+
+pub fn provider_color(key: str) -> ui.Color {
+    match key {
+        "telegram" => ui.Color.from_rgb(0x38bdf8u32, 1.0)
+        "gdrive" => ui.Color.from_rgb(0x10b981u32, 1.0)
+        "local" => ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        _ => ui.Color.from_rgb(0x6366f1u32, 1.0)
+    }
+}
+
+pub fn find_selected_file(s: State) -> Option<FileItem> {
+    if s.selected_file_id == 0 {
+        return .None
+    }
+    for f in s.files {
+        if f.id == s.selected_file_id {
+            return .Some(FileItem {
+                id: f.id
+                provider: f.provider.clone()
+                folder_id: f.folder_id
+                remote_id: f.remote_id.clone()
+                remote_chat_id: f.remote_chat_id
+                remote_msg_id: f.remote_msg_id
+                name: f.name.clone()
+                mime: f.mime.clone()
+                size_bytes: f.size_bytes
+                local_path: f.local_path.clone()
+                starred: f.starred
+                updated_at: f.updated_at.clone()
+            })
+        }
+    }
+    .None
+}
+
+pub fn format_speed(bps: u64) -> str {
+    if bps == 0 {
+        return "0 B/s"
+    }
+    "${format_bytes(bps)}/s"
+}
+
+pub fn format_eta(secs: u64) -> str {
+    if secs == 0 {
+        return ""
+    }
+    if secs < 60 {
+        return "~${secs}s"
+    }
+    let m = secs / 60
+    let rem = secs % 60
+    if m < 60 {
+        return "~${m}m ${rem}s"
+    }
+    let h = m / 60
+    let rem_m = m % 60
+    "~${h}h ${rem_m}m"
+}
+
+pub fn compute_speed_and_eta(done: u64, total: u64, elapsed_ns: u64) -> (u64, u64) {
+    if done == 0 || elapsed_ns == 0 {
+        return (0, 0)
+    }
+    let elapsed_ms = elapsed_ns / 1_000_000
+    let safe_ms: u64 = if elapsed_ms == 0 { 1 } else { elapsed_ms }
+    let bps = (done * 1000) / safe_ms
+    if bps == 0 || total <= done {
+        return (bps, 0)
+    }
+    let remaining = total - done
+    let eta = (remaining + bps - 1) / bps
+    (bps, eta)
+}
+
+pub fn upsert_transfer(mut list: Vec<TransferJob>, move job: TransferJob) {
+    let keep: u64 = if job.active { 0 } else if job.keep_ticks > 0 { job.keep_ticks } else { 45 }
+    for existing in mut list {
+        if existing.id == job.id {
+            existing.name = job.name.clone()
+            existing.provider = job.provider.clone()
+            existing.is_upload = job.is_upload
+            existing.done_bytes = job.done_bytes
+            existing.total_bytes = job.total_bytes
+            existing.speed_bps = job.speed_bps
+            existing.eta_secs = job.eta_secs
+            existing.status = job.status.clone()
+            existing.active = job.active
+            existing.keep_ticks = keep
+            return
+        }
+    }
+    let stored = TransferJob {
+        id: job.id
+        name: job.name
+        provider: job.provider
+        is_upload: job.is_upload
+        done_bytes: job.done_bytes
+        total_bytes: job.total_bytes
+        speed_bps: job.speed_bps
+        eta_secs: job.eta_secs
+        status: job.status
+        active: job.active
+        keep_ticks: keep
+    }
+    list.push(move stored)
+}
+
+pub fn tick_transfers(mut list: Vec<TransferJob>) {
+    for j in mut list {
+        if !j.active && j.keep_ticks > 0 {
+            j.keep_ticks -= 1
+        }
+    }
+    list.retain { j => j.active || j.keep_ticks > 0 }
+}
+
+pub fn total_storage_bytes(s: StorageSummary) -> u64 {
+    s.tg_bytes + s.gd_bytes + s.local_bytes
+}
+
+pub fn load_gd_oauth_from_file(path: str) -> OAuthAppConfig needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return OAuthAppConfig {}
+    }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    std.json.decode<OAuthAppConfig>(text) catch {
+        _ => OAuthAppConfig {}
+    }
+}
+
+pub fn load_gd_oauth_config() -> OAuthAppConfig needs { std.sys.Fs, std.sys.Env } {
+    let env_id = std.sys.Env.var("NIMBUS_GD_CLIENT_ID") ?? ""
+    let env_sec = std.sys.Env.var("NIMBUS_GD_CLIENT_SECRET") ?? ""
+    if !env_id.trim().is_empty() && !env_sec.trim().is_empty() {
+        return OAuthAppConfig {
+            client_id: env_id.trim().clone()
+            client_secret: env_sec.trim().clone()
+        }
+    }
+    load_gd_oauth_from_file(OAUTH_LOCAL_CONFIG)
+}

@@ -1,0 +1,482 @@
+namespace nimbus
+
+test "VFS CRUD breadcrumbs fuzzy search and storage summary" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        init_vfs_schema(mut db)?
+
+        let root_fd = create_folder(mut db, "local", 0, "Projects", "")?
+        let sub_fd = create_folder(mut db, "local", root_fd, "Nimbus", "")?
+        let bc = breadcrumbs(mut db, sub_fd)
+        assert bc.len() == 2
+        assert bc[0].name == "Projects"
+        assert bc[1].name == "Nimbus"
+
+        let f1 = insert_file(
+            mut db,
+            FileItem {
+                id: 0
+                provider: "telegram"
+                folder_id: sub_fd
+                remote_id: "tg1"
+                remote_chat_id: 100
+                remote_msg_id: 200
+                name: "architecture-notes.md"
+                mime: "text/markdown"
+                size_bytes: 2048
+                local_path: ""
+                starred: false
+                updated_at: "2026-12-31"
+            },
+        )?
+        let _ = insert_file(
+            mut db,
+            FileItem {
+                id: 0
+                provider: "gdrive"
+                folder_id: sub_fd
+                remote_id: "gd1"
+                remote_chat_id: 0
+                remote_msg_id: 0
+                name: "QuarterlyReport.pdf"
+                mime: "application/pdf"
+                size_bytes: 4096
+                local_path: ""
+                starred: false
+                updated_at: "2026-12-31"
+            },
+        )?
+
+        let listed = list_files(mut db, .All, sub_fd)
+        assert listed.len() == 2
+
+        let starred = toggle_star(mut db, f1)
+        assert starred
+        assert list_files(mut db, .Starred, 0).len() == 1
+
+        let hits = search_files(mut db, .All, "arch")
+        assert hits.len() == 1
+        assert hits[0].name == "architecture-notes.md"
+
+        let renamed = rename_file(mut db, f1, "design-notes.md")
+        assert renamed
+        let .Some(updated) = get_file_by_id(mut db, f1) else { assert false; return }
+        assert updated.name == "design-notes.md"
+
+        let sum = compute_storage_summary(mut db)
+        assert sum.tg_bytes == 2048
+        assert sum.gd_bytes == 4096
+        assert total_storage_bytes(sum) == 6144
+
+        assert delete_file(mut db, f1)
+        assert list_files(mut db, .All, sub_fd).len() == 1
+
+        let gd_fd = create_folder(mut db, "gdrive", 0, "DriveDocs", "rem_fd_1")?
+        assert folder_id_by_remote(mut db, "gdrive", 0, "rem_fd_1") is .Some(found_id) && found_id == gd_fd
+        assert folder_id_by_remote(mut db, "gdrive", 0, "missing").is_none()
+
+        let gd_fi = insert_file(
+            mut db,
+            FileItem {
+                id: 0
+                provider: "gdrive"
+                folder_id: gd_fd
+                remote_id: "rem_fi_1"
+                remote_chat_id: 0
+                remote_msg_id: 0
+                name: "cached.txt"
+                mime: "text/plain"
+                size_bytes: 10
+                local_path: ""
+                starred: false
+                updated_at: "2026-12-31"
+            },
+        )?
+        assert update_file_local_path(mut db, gd_fi, "/mem/cached.txt")
+        let .Some(refetched) = get_file_by_id(mut db, gd_fi) else { assert false; return }
+        assert refetched.local_path == "/mem/cached.txt"
+    }
+}
+
+test "Telegram TDLib command builders and update parser" {
+    let params = td_cmd_set_params(12345, "abc\"hash", "/tmp/db", "/tmp/files")
+    assert params.contains("\"api_id\":12345")
+    assert params.contains("abc\\\"hash")
+
+    let phone = td_cmd_send_phone("+15551234567")
+    assert phone.contains("+15551234567")
+
+    let auth_ev = parse_td_update("{\"@type\":\"updateAuthorizationState\",\"authorization_state\":{\"@type\":\"authorizationStateWaitCode\"}}")
+    assert auth_ev is .AuthState { stage: .WaitCode }
+
+    let ready_ev = parse_td_update("{\"@type\":\"updateAuthorizationState\",\"authorization_state\":{\"@type\":\"authorizationStateReady\"}}")
+    assert ready_ev is .AuthState { stage: .Ready }
+
+    let prog_ev = parse_td_update("{\"@type\":\"updateFile\",\"file\":{\"id\":77,\"expected_size\":1000,\"local\":{\"downloaded_size\":500,\"is_downloading_active\":true,\"is_downloading_completed\":false,\"path\":\"\"},\"remote\":{\"uploaded_size\":0,\"is_uploading_active\":false,\"is_uploading_completed\":false}}}")
+    assert prog_ev is .FileProgress { td_file_id: 77, downloaded: 500, expected: 1000, downloading_active: true, .. }
+
+    let hist = parse_td_history_messages("{\"@type\":\"messages\",\"messages\":[{\"id\":99,\"chat_id\":42,\"content\":{\"@type\":\"messageDocument\",\"document\":{\"file_name\":\"demo.zip\",\"mime_type\":\"application/zip\",\"document\":{\"id\":555,\"size\":12345,\"local\":{\"path\":\"\"}}}}}]}")
+    assert hist.len() == 1
+    assert hist[0] is .HistoryFile { msg_id: 99, chat_id: 42, td_file_id: 555, size_bytes: 12345, .. }
+}
+
+test "Google Drive API v3 works against http.Client.Stub" {
+    let hdrs = http.ClientHeaders.new()
+    hdrs.append("location", "https://upload.example/session-1")?
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: .Some(.Post)
+                matcher: .Exact { path: "/token" }
+                reply: .Ok { status: 200, body: b"{\"access_token\":\"tok123\",\"refresh_token\":\"ref456\",\"expires_in\":3600}" }
+            },
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/drive/v3/files" }
+                reply: .Ok { status: 200, body: b"{\"files\":[{\"id\":\"fd1\",\"name\":\"Photos\",\"mimeType\":\"application/vnd.google-apps.folder\"},{\"id\":\"f1\",\"name\":\"Deck.pdf\",\"mimeType\":\"application/pdf\",\"size\":\"2048\"}]}" }
+            },
+            http.StubRoute {
+                method: .Some(.Post)
+                matcher: .Exact { path: "/upload/drive/v3/files" }
+                reply: .Ok { status: 200, headers: move hdrs, body: b"" }
+            },
+            http.StubRoute {
+                method: .Some(.Put)
+                matcher: .Exact { path: "/session-1" }
+                reply: .Ok { status: 200, body: b"{\"id\":\"up99\"}" }
+            },
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/drive/v3/about" }
+                reply: .Ok { status: 200, body: b"{\"user\":{\"displayName\":\"Vahid\",\"emailAddress\":\"vahid@example.com\"},\"storageQuota\":{\"usage\":\"1024\",\"limit\":\"16106127360\"}}" }
+            },
+        ]
+    }
+    assert extract_oauth_code("GET /callback?state=nimbus&code=4%2F0AX4Xf%2Btest&scope=drive HTTP/1.1") is .Some(decoded_code) && decoded_code == "4/0AX4Xf+test"
+    assert extract_oauth_error("GET /callback?error=access_denied&state=nimbus HTTP/1.1") is .Some(err_c) && err_c == "access_denied"
+
+    provide { http.Client.Stub(move stub) } {
+        let toks = exchange_gdrive_code("cid", "csec", "code1", "http://127.0.0.1:47891/callback")?
+        assert toks.access_token == "tok123"
+        assert toks.refresh_token == "ref456"
+
+        let entries = gdrive_list_folder(toks.access_token, "root")?
+        assert entries.len() == 2
+        assert entries[0].is_folder && entries[0].id == "fd1"
+        assert !entries[1].is_folder && entries[1].id == "f1" && entries[1].size_bytes == 2048
+
+        let payload: Vec<u8> = b"hello drive"
+        let up = gdrive_upload_resumable(toks.access_token, "root", "hello.txt", "text/plain", move payload)?
+        assert up.id == "up99"
+
+        let about = gdrive_about(toks.access_token)?
+        assert about.user_label == "vahid@example.com"
+        assert about.used_bytes == 1024
+        assert about.limit_bytes == 16_106_127_360
+    }
+}
+
+test "preview engine decodes PNG and text files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem")?
+        let img = image.Image { w: 4, h: 4, pixels: Vec.filled(64, 180u8) }
+        let png_bytes = image.png_encode(img)?
+        std.sys.Fs.write("/mem/sample.png", png_bytes)?
+        let img_prev = build_preview(FileItem {
+            id: 1
+            provider: "local"
+            folder_id: 0
+            remote_id: ""
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "sample.png"
+            mime: "image/png"
+            size_bytes: 64
+            local_path: "/mem/sample.png"
+            starred: false
+            updated_at: "2026-12-31"
+        })
+        assert img_prev is .Rgba { width: 4, height: 4, .. }
+
+        std.sys.write_text("/mem/notes.md", "# Hello Nimbus\nReady!")?
+        let txt_prev = build_preview(FileItem {
+            id: 2
+            provider: "local"
+            folder_id: 0
+            remote_id: ""
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "notes.md"
+            mime: "text/markdown"
+            size_bytes: 21
+            local_path: "/mem/notes.md"
+            starred: false
+            updated_at: "2026-12-31"
+        })
+        assert txt_prev is .Text { .. }
+    }
+}
+
+test "WebDAV OPTIONS PROPFIND MKCOL PUT and GET work end to end" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        init_vfs_schema(mut db)?
+
+        let opt = handle_webdav_request(mut db, "/mem/vault", "OPTIONS", "/", "1", b"")
+        assert opt.status == "200 OK"
+        assert opt.extra_headers.contains("DAV: 1, 2")
+
+        let pf_root = handle_webdav_request(mut db, "/mem/vault", "PROPFIND", "/", "1", b"")
+        assert pf_root.status == "207 Multi-Status"
+        let root_xml = std.text.from_utf8_lossy(pf_root.body.view_of())
+        assert root_xml.contains("Local Vault")
+        assert root_xml.contains("Telegram")
+        assert root_xml.contains("Google Drive")
+
+        let mk = handle_webdav_request(mut db, "/mem/vault", "MKCOL", "/Local%20Vault/Docs", "0", b"")
+        assert mk.status == "201 Created"
+
+        let put = handle_webdav_request(mut db, "/mem/vault", "PUT", "/Local%20Vault/Docs/hello.txt", "0", b"nimbus webdav")
+        assert put.status == "201 Created"
+
+        let get = handle_webdav_request(mut db, "/mem/vault", "GET", "/Local%20Vault/Docs/hello.txt", "0", b"")
+        assert get.status == "200 OK"
+        assert std.text.from_utf8_lossy(get.body.view_of()) == "nimbus webdav"
+    }
+}
+
+test "verify property format_bytes and sanitize_name invariants" {
+    verify.property(seed: 101, trials: 100) { mut t =>
+        let n = t.draw<u64>()
+        let formatted = format_bytes(n)
+        formatted.len() >= 3
+    }
+    assert sanitize_name("../secret/path\\file.txt") == "__secret_path_file.txt"
+    assert sanitize_name("   ").len() > 0
+}
+
+test "headless UI renders Nimbus cleanly in Grid and List modes" {
+    let s = State {}
+    s.folders = [
+        FolderItem { id: 1, provider: "local", parent_id: 0, remote_id: "", name: "Documents" },
+        FolderItem { id: 2, provider: "telegram", parent_id: 0, remote_id: "", name: "Backups" },
+    ]
+    s.files = [
+        FileItem {
+            id: 10
+            provider: "local"
+            folder_id: 0
+            remote_id: ""
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "Welcome.md"
+            mime: "text/markdown"
+            size_bytes: 512
+            local_path: ""
+            starred: true
+            updated_at: "2026-12-31"
+        },
+        FileItem {
+            id: 11
+            provider: "gdrive"
+            folder_id: 0
+            remote_id: "gd1"
+            remote_chat_id: 0
+            remote_msg_id: 0
+            name: "Design.png"
+            mime: "image/png"
+            size_bytes: 204800
+            local_path: ""
+            starred: false
+            updated_at: "2026-12-31"
+        },
+    ]
+    s.selected_file_id = 10
+    s.preview = .Text { title: "Welcome.md", body: "# Nimbus Cloud Studio", is_code: false }
+    s.summary = StorageSummary { tg_bytes: 4096, tg_count: 1, gd_bytes: 204800, gd_count: 1, local_bytes: 512, local_count: 1 }
+
+    let w = ui.Scene.open<Msg>(2048, 1280.0, 780.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let dark_findings = ui.lint_layout(w, ui.LayoutLintConfig { theme: .Dark })
+    assert dark_findings.len() == 0
+
+    let _ = handle_ui_local(mut s, .ToggleTheme)
+    assert !s.dark
+    let _ = handle_ui_local(mut s, .SetViewMode(.List))
+    assert s.view_mode is .List
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let light_findings = ui.lint_layout(w, ui.LayoutLintConfig { theme: .Light })
+    assert light_findings.len() == 0
+
+    let _ = handle_ui_local(mut s, .OpenConnectGDrive)
+    assert s.modal is .ConnectGDrive
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let modal_findings = ui.lint_layout(w, ui.LayoutLintConfig { theme: .Light })
+    assert modal_findings.len() == 0
+}
+
+test "capture_oauth_on_listener exits immediately when cancelled" {
+    provide { std.sys.Net.Live, std.tasks.PoolTasks } {
+        let bound = bind_oauth_listener(0)?
+        let (listener, _port) = move bound
+        let cancel = std.sync.Shared.new_atomic<bool>(true)
+        let res = try capture_oauth_on_listener(move listener, cancel, 5000)
+        std.sync.Shared.release_atomic(move cancel)
+        assert res is .Err(GDriveError { message, .. }) && message.contains("cancelled")
+    }
+}
+
+test "speed and ETA formatters and calculation" {
+    assert format_speed(0) == "0 B/s"
+    assert format_speed(1536) == "1.5 KB/s"
+    assert format_speed(2_097_152) == "2.0 MB/s"
+    assert format_eta(0) == ""
+    assert format_eta(12) == "~12s"
+    assert format_eta(135) == "~2m 15s"
+    let (bps, eta) = compute_speed_and_eta(1_000_000, 3_000_000, 1_000_000_000)
+    assert bps == 1_000_000
+    assert eta == 2
+}
+
+test "gdrive chunked resumable upload reports multi-chunk progress" {
+    let hdrs = http.ClientHeaders.new()
+    hdrs.append("location", "https://upload.example/chunked-1")?
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: .Some(.Post)
+                matcher: .Exact { path: "/upload/drive/v3/files" }
+                reply: .Ok { status: 200, headers: move hdrs, body: b"" }
+            },
+            http.StubRoute {
+                method: .Some(.Put)
+                matcher: .Exact { path: "/chunked-1" }
+                reply: .Ok { status: 200, body: b"{\"id\":\"chunked_ok\"}" }
+            },
+        ]
+    }
+    let big: Vec<u8> = Vec.filled(600_000, 42u8)
+    let seen: Vec<(u64, u64)> = []
+    provide { http.Client.Stub(move stub) } {
+        let entry = gdrive_upload_resumable_with_progress(
+            "tok",
+            "root",
+            "big.bin",
+            "application/octet-stream",
+            big.view_of(),
+        ) { p =>
+            seen.push(p)
+        }?
+        assert entry.id == "chunked_ok"
+    }
+    assert seen.len() == 2
+    assert seen[0].0 == GDRIVE_CHUNK_BYTES && seen[0].1 == 600_000
+    assert seen[1].0 == 600_000 && seen[1].1 == 600_000
+}
+
+test "Telegram Bot storage API works against http.Client.Stub" {
+    let stub = http.ClientStubConfig {
+        routes: [
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/bottesttok/getMe" }
+                reply: .Ok { status: 200, body: b"{\"ok\":true,\"result\":{\"username\":\"nimbus_store_bot\"}}" }
+            },
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/bottesttok/getUpdates" }
+                reply: .Ok { status: 200, body: b"{\"ok\":true,\"result\":[{\"channel_post\":{\"chat\":{\"id\":-100999888,\"title\":\"My Vault\"}}}]}" }
+            },
+            http.StubRoute {
+                method: .Some(.Post)
+                matcher: .Exact { path: "/bottesttok/sendDocument" }
+                reply: .Ok { status: 200, body: b"{\"ok\":true,\"result\":{\"message_id\":77,\"document\":{\"file_id\":\"FID_ABC\"}}}" }
+            },
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/bottesttok/getFile" }
+                reply: .Ok { status: 200, body: b"{\"ok\":true,\"result\":{\"file_path\":\"docs/f.txt\"}}" }
+            },
+            http.StubRoute {
+                method: .Some(.Get)
+                matcher: .Exact { path: "/file/bottesttok/docs/f.txt" }
+                reply: .Ok { status: 200, body: b"bot file bytes" }
+            },
+        ]
+    }
+    provide { http.Client.Stub(move stub) } {
+        let me = tg_bot_get_me("testtok")?
+        assert me == "@nimbus_store_bot"
+
+        let (cid, title) = tg_bot_detect_latest_chat("testtok")?
+        assert cid == "-100999888"
+        assert title == "My Vault"
+
+        let progress_calls: u64 = 0
+        let up = tg_bot_upload_with_progress("testtok", cid, "f.txt", b"bot file bytes") { _p =>
+            progress_calls += 1
+        }?
+        assert progress_calls == 1
+        assert up.remote_ids == "FID_ABC"
+        assert up.msg_ids == "77"
+
+        let dl = tg_bot_download_file("testtok", up.remote_ids)?
+        assert std.text.from_utf8_lossy(dl.view_of()) == "bot file bytes"
+    }
+}
+
+test "Transfer Dock and Telegram Bot/Personal modals pass ui.lint_layout" {
+    let s = State {}
+    s.transfers = [
+        TransferJob {
+            id: 1
+            name: "backup.tar.gz"
+            provider: "gdrive"
+            is_upload: true
+            done_bytes: 5_242_880
+            total_bytes: 10_485_760
+            speed_bps: 2_621_440
+            eta_secs: 2
+            status: "Uploading"
+            active: true
+        },
+    ]
+    let w = ui.Scene.open<Msg>(2048, 1320.0, 820.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert ui.lint_layout(w, ui.LayoutLintConfig { theme: .Dark }).len() == 0
+
+    let _ = handle_ui_local(mut s, .OpenConnectTelegram)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert ui.lint_layout(w, ui.LayoutLintConfig { theme: .Dark }).len() == 0
+
+    let _ = handle_ui_local(mut s, .SetTgMode(.Personal))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert ui.lint_layout(w, ui.LayoutLintConfig { theme: .Dark }).len() == 0
+}
+
+test "load_gd_oauth_from_file parses valid json and handles missing file" {
+    provide { std.sys.Host } {
+        let missing = load_gd_oauth_from_file("does_not_exist_nimbus_oauth.json")
+        assert missing.client_id.is_empty()
+        assert missing.client_secret.is_empty()
+
+        let tmp = ".blood/test_oauth_cfg.json"
+        std.sys.Fs.make_dir_all(".blood")?
+        std.sys.Fs.write(tmp, b"{\"client_id\":\"cid-123\",\"client_secret\":\"sec-456\"}")?
+        let loaded = load_gd_oauth_from_file(tmp)
+        std.sys.Fs.remove(tmp)?
+        assert loaded.client_id == "cid-123"
+        assert loaded.client_secret == "sec-456"
+    }
+}
+
+test "load_brand_logo decodes assets/logo.png to 96x96 RGBA" {
+    provide { std.sys.Host } {
+        let res = load_brand_logo(BRAND_LOGO_PATH)
+        assert res is .Some((w, h, px)) && w == 96 && h == 96 && px.len() == 36_864
+    }
+}

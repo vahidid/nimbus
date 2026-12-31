@@ -1,0 +1,571 @@
+namespace nimbus
+
+pub struct GDriveEntry {
+    pub id: str
+    pub name: str
+    pub mime: str
+    pub size_bytes: i64
+    pub is_folder: bool
+}
+
+pub struct GDriveTokens {
+    pub access_token: str
+    pub refresh_token: str
+    pub expires_in: i64
+}
+
+pub struct GDriveAbout {
+    pub user_label: str
+    pub used_bytes: u64
+    pub limit_bytes: u64
+}
+
+pub struct GDriveError {
+    pub status: u16 = 0
+    pub message: str
+}
+
+priv fn gd_cursor_str(c: std.json.Cursor, key: str) -> str {
+    let f = c.field(key) catch { std.json.Bad { .. } => return "" }
+    f.as_str() catch { std.json.Bad { .. } => "" }
+}
+
+priv fn gd_json_esc(s: str) -> str {
+    let enc = std.json.encode(s)
+    if enc.len() >= 2 {
+        enc[1..(enc.len() - 1)].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn hex_digit_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some((b - 'a') + 10u8)
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some((b - 'A') + 10u8)
+    }
+    .None
+}
+
+pub fn percent_decode(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_digit_val(s.byte(i + 1)) is .Some(hi) && hex_digit_val(s.byte(i + 2)) is .Some(lo) {
+                out.push_byte((hi << 4) | lo)
+                i += 3
+                continue
+            }
+        }
+        if b == '+' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn form_encode_simple(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1)
+            buf.push_byte(b)
+            out.push(buf.to_str() catch { std.Malformed { .. } => "" })
+        } else {
+            let hex = "0123456789ABCDEF"
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15u8).to_u64()
+            let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(3)
+            buf.push_byte('%')
+            buf.push_byte(hex.byte(hi))
+            buf.push_byte(hex.byte(lo))
+            out.push(buf.to_str() catch { std.Malformed { .. } => "" })
+        }
+    }
+    out
+}
+
+priv fn short_error_snippet(body: str) -> str {
+    let flat = body.replace("\n", " ").replace("\r", " ").trim()
+    if flat.len() > 180 {
+        let end = flat.floor_char_boundary(180)
+        "${flat[..end]}..."
+    } else {
+        flat
+    }
+}
+
+priv fn http_status_error(prefix: str, resp: http.ClientResponse) -> GDriveError {
+    let txt = resp.text() catch { _ => "" }
+    let snip = short_error_snippet(txt)
+    let msg = if snip.is_empty() {
+        "$prefix (HTTP ${resp.status})"
+    } else {
+        "$prefix (HTTP ${resp.status}): $snip"
+    }
+    GDriveError { status: resp.status, message: msg }
+}
+
+pub fn build_gdrive_oauth_url(client_id: str, redirect_uri: str, state: str) -> str {
+    let cid = form_encode_simple(client_id)
+    let ruri = form_encode_simple(redirect_uri)
+    let scope = form_encode_simple("https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly")
+    let st = form_encode_simple(state)
+    "https://accounts.google.com/o/oauth2/v2/auth?client_id=$cid&redirect_uri=$ruri&response_type=code&scope=$scope&access_type=offline&prompt=consent&state=$st"
+}
+
+pub fn parse_oauth_tokens(json: str) -> GDriveTokens fails { GDriveError } {
+    let bs = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bs.view_of())
+    let access_token = gd_cursor_str(root, "access_token")
+    if access_token.is_empty() {
+        let err_desc = gd_cursor_str(root, "error_description")
+        let msg = if err_desc.is_empty() { "Missing access_token in OAuth response" } else { err_desc }
+        fail GDriveError { message: msg }
+    }
+    let refresh_token = gd_cursor_str(root, "refresh_token")
+    let exp = if (try root.field("expires_in")) is .Ok(f) {
+        f.as_i64() catch { std.json.Bad { .. } => 3600 }
+    } else {
+        3600
+    }
+    GDriveTokens { access_token, refresh_token, expires_in: exp }
+}
+
+pub fn exchange_gdrive_code(
+    client_id: str,
+    client_secret: str,
+    code: str,
+    redirect_uri: str,
+) -> GDriveTokens needs { http.Client } fails { GDriveError } {
+    let body = "code=${form_encode_simple(code)}&client_id=${form_encode_simple(client_id)}&client_secret=${form_encode_simple(client_secret)}&redirect_uri=${form_encode_simple(redirect_uri)}&grant_type=authorization_code"
+    let req = http.ClientRequest.post("https://oauth2.googleapis.com/token")
+        .with_text_body(body)
+        .with_header("content-type", "application/x-www-form-urlencoded") catch {
+            _ => fail GDriveError { message: "Invalid header" }
+        }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "OAuth request failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("OAuth failed", resp)
+    }
+    let txt = resp.text() catch {
+        err => fail GDriveError { message: "OAuth response decode failed: ${err.describe()}" }
+    }
+    parse_oauth_tokens(txt)?
+}
+
+pub fn refresh_gdrive_token(
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+) -> str needs { http.Client } fails { GDriveError } {
+    let body = "refresh_token=${form_encode_simple(refresh_token)}&client_id=${form_encode_simple(client_id)}&client_secret=${form_encode_simple(client_secret)}&grant_type=refresh_token"
+    let req = http.ClientRequest.post("https://oauth2.googleapis.com/token")
+        .with_text_body(body)
+        .with_header("content-type", "application/x-www-form-urlencoded") catch {
+            _ => fail GDriveError { message: "Invalid header" }
+        }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "Token refresh failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("Token refresh failed", resp)
+    }
+    let txt = resp.text() catch {
+        err => fail GDriveError { message: "Token refresh decode failed: ${err.describe()}" }
+    }
+    let toks = parse_oauth_tokens(txt)?
+    toks.access_token
+}
+
+pub fn parse_gdrive_file_list(json: str) -> Vec<GDriveEntry> {
+    let out: Vec<GDriveEntry> = []
+    let bs = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bs.view_of())
+    let arr = root.field("files") catch {
+        std.json.Bad { .. } => return out
+    }
+    for _ in 0..200u64 {
+        let maybe_obj = arr.next_elem() catch {
+            _ => break
+        }
+        let .Some(obj) = maybe_obj else { break }
+        let id = gd_cursor_str(obj, "id")
+        let name = gd_cursor_str(obj, "name")
+        let mime = gd_cursor_str(obj, "mimeType")
+        let size_s = gd_cursor_str(obj, "size")
+        let size_bytes: i64 = if size_s.is_empty() {
+            0
+        } else {
+            std.num.parse_i64(size_s) catch {
+                std.Malformed { .. } => 0
+                std.Overflow => 0
+            }
+        }
+        if !id.is_empty() && !name.is_empty() {
+            let is_folder = mime == "application/vnd.google-apps.folder"
+            out.push(GDriveEntry {
+                id
+                name
+                mime
+                size_bytes
+                is_folder
+            })
+        }
+    }
+    out
+}
+
+pub fn gdrive_list_folder(token: str, folder_id: str) -> Vec<GDriveEntry> needs { http.Client } fails { GDriveError } {
+    let parent = if folder_id.is_empty() { "root" } else { folder_id }
+    let q = form_encode_simple("'$parent' in parents and trashed = false")
+    let fields = form_encode_simple("files(id,name,mimeType,size)")
+    let url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&pageSize=100"
+    let req = http.ClientRequest.get(url).with_bearer(token) catch {
+        _ => fail GDriveError { message: "Invalid auth header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "Drive list failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("Drive list failed", resp)
+    }
+    let txt = resp.text() catch {
+        err => fail GDriveError { message: "Drive list decode failed: ${err.describe()}" }
+    }
+    parse_gdrive_file_list(txt)
+}
+
+pub fn gdrive_create_folder(token: str, parent_id: str, name: str) -> str needs { http.Client } fails { GDriveError } {
+    let parent = if parent_id.is_empty() { "root" } else { parent_id }
+    let payload = "{\"name\":\"${gd_json_esc(name)}\",\"mimeType\":\"application/vnd.google-apps.folder\",\"parents\":[\"${gd_json_esc(parent)}\"]}"
+    let req = http.ClientRequest.post("https://www.googleapis.com/drive/v3/files")
+        .with_json_body(payload)
+        .with_bearer(token) catch {
+            _ => fail GDriveError { message: "Invalid header" }
+        }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "Create folder failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("Create folder failed", resp)
+    }
+    let txt = resp.text() catch {
+        err => fail GDriveError { message: "Create folder decode failed: ${err.describe()}" }
+    }
+    let bs = std.bytes.of_str(txt)
+    let root = std.json.Cursor.new(bs.view_of())
+    gd_cursor_str(root, "id")
+}
+
+pub const GDRIVE_CHUNK_BYTES: u64 = 524_288
+
+pub fn gdrive_upload_resumable_with_progress(
+    token: str,
+    parent_id: str,
+    name: str,
+    mime: str,
+    data: [u8],
+    on_progress: |(u64, u64)| -> (),
+) -> GDriveEntry needs { http.Client } fails { GDriveError } {
+    let parent = if parent_id.is_empty() { "root" } else { parent_id }
+    let total = data.len()
+    let size = total.to_i64()
+    let meta = "{\"name\":\"${gd_json_esc(name)}\",\"parents\":[\"${gd_json_esc(parent)}\"]}"
+    let init_req = http.ClientRequest.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
+        .with_json_body(meta)
+        .with_bearer(token)
+        .with_header("x-upload-content-type", mime)
+        .with_header("x-upload-content-length", "$total") catch {
+            _ => fail GDriveError { message: "Invalid upload header" }
+        }
+    let init_resp = http.Client.execute(init_req) catch {
+        err => fail GDriveError { message: "Upload init failed: ${err.describe()}" }
+    }
+    if init_resp.status < 200 || init_resp.status >= 300 {
+        fail http_status_error("Upload init failed", init_resp)
+    }
+    let .Some(upload_url) = init_resp.header("location") else {
+        fail GDriveError { message: "Missing resumable upload Location header" }
+    }
+
+    if total == 0 {
+        let put_req = http.ClientRequest.put(upload_url)
+            .with_bytes_body([])
+            .with_bearer(token)
+            .with_header("content-type", mime) catch {
+                _ => fail GDriveError { message: "Invalid PUT header" }
+            }
+        let put_resp = http.Client.execute(put_req) catch {
+            err => fail GDriveError { message: "Upload transfer failed: ${err.describe()}" }
+        }
+        if put_resp.status < 200 || put_resp.status >= 300 {
+            fail http_status_error("Upload transfer failed", put_resp)
+        }
+        on_progress((0, 0))
+        let txt = put_resp.text() catch {
+            err => fail GDriveError { message: "Upload response decode failed: ${err.describe()}" }
+        }
+        let bs = std.bytes.of_str(txt)
+        let root = std.json.Cursor.new(bs.view_of())
+        let id = gd_cursor_str(root, "id")
+        return GDriveEntry {
+            id
+            name: name.clone()
+            mime: mime.clone()
+            size_bytes: 0
+            is_folder: false
+        }
+    }
+
+    let offset: u64 = 0
+    while offset < total {
+        let end = if offset + GDRIVE_CHUNK_BYTES < total { offset + GDRIVE_CHUNK_BYTES } else { total }
+        let chunk = data[offset..end].to_vec()
+        let content_range = "bytes $offset-${end - 1}/$total"
+        let put_req = http.ClientRequest.put(upload_url)
+            .with_bytes_body(move chunk)
+            .with_bearer(token)
+            .with_header("content-type", mime)
+            .with_header("content-range", content_range) catch {
+                _ => fail GDriveError { message: "Invalid PUT header" }
+            }
+        let put_resp = http.Client.execute(put_req) catch {
+            err => fail GDriveError { message: "Upload transfer failed: ${err.describe()}" }
+        }
+        if end < total {
+            if put_resp.status != 308 && (put_resp.status < 200 || put_resp.status >= 300) {
+                fail http_status_error("Upload chunk failed", put_resp)
+            }
+            on_progress((end, total))
+            offset = end
+        } else {
+            if put_resp.status < 200 || put_resp.status >= 300 {
+                fail http_status_error("Upload transfer failed", put_resp)
+            }
+            on_progress((total, total))
+            let txt = put_resp.text() catch {
+                err => fail GDriveError { message: "Upload response decode failed: ${err.describe()}" }
+            }
+            let bs = std.bytes.of_str(txt)
+            let root = std.json.Cursor.new(bs.view_of())
+            let id = gd_cursor_str(root, "id")
+            return GDriveEntry {
+                id
+                name: name.clone()
+                mime: mime.clone()
+                size_bytes: size
+                is_folder: false
+            }
+        }
+    }
+    fail GDriveError { message: "Upload ended unexpectedly" }
+}
+
+pub fn gdrive_upload_resumable(
+    token: str,
+    parent_id: str,
+    name: str,
+    mime: str,
+    move data: Vec<u8>,
+) -> GDriveEntry needs { http.Client } fails { GDriveError } {
+    gdrive_upload_resumable_with_progress(token, parent_id, name, mime, data.view_of(), { _p => () })?
+}
+
+pub fn gdrive_download_file(token: str, file_id: str) -> Vec<u8> needs { http.Client } fails { GDriveError } {
+    let url = "https://www.googleapis.com/drive/v3/files/${form_encode_simple(file_id)}?alt=media"
+    let req = http.ClientRequest.get(url).with_bearer(token) catch {
+        _ => fail GDriveError { message: "Invalid auth header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "Download failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("Download failed", resp)
+    }
+    resp.body
+}
+
+pub fn gdrive_trash_file(token: str, file_id: str) needs { http.Client } fails { GDriveError } {
+    let url = "https://www.googleapis.com/drive/v3/files/${form_encode_simple(file_id)}"
+    let req = http.ClientRequest.patch(url)
+        .with_json_body("{\"trashed\":true}")
+        .with_bearer(token) catch {
+            _ => fail GDriveError { message: "Invalid header" }
+        }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "Trash failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("Trash failed", resp)
+    }
+}
+
+pub fn gdrive_about(token: str) -> GDriveAbout needs { http.Client } fails { GDriveError } {
+    let fields = form_encode_simple("user(displayName,emailAddress),storageQuota(usage,limit)")
+    let url = "https://www.googleapis.com/drive/v3/about?fields=$fields"
+    let req = http.ClientRequest.get(url).with_bearer(token) catch {
+        _ => fail GDriveError { message: "Invalid auth header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        err => fail GDriveError { message: "About failed: ${err.describe()}" }
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        fail http_status_error("About failed", resp)
+    }
+    let txt = resp.text() catch {
+        err => fail GDriveError { message: "About decode failed: ${err.describe()}" }
+    }
+    let bs = std.bytes.of_str(txt)
+    let root = std.json.Cursor.new(bs.view_of())
+    let label = if (try root.field("user")) is .Ok(u) {
+        let email = gd_cursor_str(u, "emailAddress")
+        let disp = gd_cursor_str(u, "displayName")
+        if !email.is_empty() { email } else if !disp.is_empty() { disp } else { "Google Account" }
+    } else {
+        "Google Account"
+    }
+    let used: u64 = 0
+    let limit: u64 = 16_106_127_360
+    if (try root.field("storageQuota")) is .Ok(q) {
+        used = std.num.parse_u64(gd_cursor_str(q, "usage")) catch {
+            std.Malformed { .. } => 0
+            std.Overflow => 0
+        }
+        limit = std.num.parse_u64(gd_cursor_str(q, "limit")) catch {
+            std.Malformed { .. } => 16_106_127_360
+            std.Overflow => 16_106_127_360
+        }
+    }
+    GDriveAbout { user_label: label, used_bytes: used, limit_bytes: limit }
+}
+
+priv fn extract_query_param(request_line: str, key: str) -> Option<str> {
+    let parts = request_line.split(" ")
+    if parts.len() < 2 {
+        return .None
+    }
+    let target = parts[1]
+    let q_ix = target.find("?") catch { std.NotFound => return .None }
+    let query = target[(q_ix + 1)..].clone()
+    let prefix = "$key="
+    for pair in query.split("&") {
+        if pair.starts_with(prefix) {
+            let raw_val = pair[prefix.len()..].clone()
+            let val = percent_decode(raw_val)
+            if !val.is_empty() {
+                return .Some(val)
+            }
+        }
+    }
+    .None
+}
+
+pub fn extract_oauth_code(request_line: str) -> Option<str> {
+    extract_query_param(request_line, "code")
+}
+
+pub fn extract_oauth_error(request_line: str) -> Option<str> {
+    extract_query_param(request_line, "error")
+}
+
+pub fn bind_oauth_listener(preferred_port: u16) -> (std.os.Fd, u16) needs { std.sys.Net } fails { GDriveError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: preferred_port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch {
+        _ => {
+            let fallback = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }
+            std.sys.Net.listen(fallback, std.sys.ListenOptions {}) catch {
+                _ => fail GDriveError { message: "Could not bind OAuth loopback listener" }
+            }
+        }
+    }
+    let actual_port = std.sys.Net.local_port(listener) catch {
+        _ => preferred_port
+    }
+    (move listener, actual_port)
+}
+
+pub fn capture_oauth_on_listener(
+    move listener: std.os.Fd,
+    cancel_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Net, std.tasks.Tasks } fails { GDriveError } {
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = std.sys.Net.set_nonblocking(listener, true) catch {
+        _ => fail GDriveError { message: "Could not configure OAuth listener" }
+    }
+    let t0_ns = std.perf.now_ns()
+    let timeout_ns = timeout_ms * 1_000_000
+    let seen_conns: u64 = 0
+    loop {
+        if (cancel_flag.with { a => a.load(.Acquire) }) {
+            fail GDriveError { message: "Google sign-in cancelled" }
+        }
+        if timeout_ms > 0 && std.perf.now_ns() >= t0_ns + timeout_ns {
+            fail GDriveError { message: "Google sign-in timed out" }
+        }
+        let acc_res = try std.sys.Net.accept_nonblocking(listener)
+        let client = match move acc_res {
+            .Ok(fd) => move fd
+            .Err(std.sys.IoError { kind, .. }) => {
+                if kind is .WouldBlock {
+                    std.tasks.sleep(std.time.millis(80)) catch {
+                        std.tasks.Cancelled => fail GDriveError { message: "Google sign-in cancelled" }
+                    }
+                    continue
+                }
+                fail GDriveError { message: "OAuth loopback accept failed" }
+            }
+        }
+        let _ = std.sys.Net.set_nonblocking(client, false) catch { _ => () }
+        seen_conns += 1
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192)
+        let _ = std.sys.Net.recv_upto(client, mut buf, 8192) catch {
+            _ => 0
+        }
+        let req_txt = std.text.from_utf8_lossy(buf.view_of())
+        let lines = req_txt.lines()
+        let first_line = if lines.len() > 0 { lines[0].clone() } else { "" }
+
+        if first_line.contains("/favicon.ico") || !first_line.contains("/callback") {
+            let skip_resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            let _ = std.sys.Net.send(client, std.bytes.of_str(skip_resp).view_of()) catch { _ => () }
+            std.sys.Net.close_quiet(move client)
+            if seen_conns >= 32 {
+                fail GDriveError { message: "Timed out waiting for Google OAuth callback" }
+            }
+            continue
+        }
+
+        if extract_oauth_error(first_line) is .Some(err_name) {
+            let err_html = "<!doctype html><html><body style='font-family:-apple-system,sans-serif;background:#0b0d13;color:#f4f6fb;display:grid;place-items:center;height:100vh;margin:0'><div style='text-align:center'><h1>Sign-in cancelled</h1><p style='color:#f43f5e'>$err_name</p></div></body></html>"
+            let err_resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${err_html.len()}\r\nConnection: close\r\n\r\n$err_html"
+            let _ = std.sys.Net.send(client, std.bytes.of_str(err_resp).view_of()) catch { _ => () }
+            std.sys.Net.close_quiet(move client)
+            fail GDriveError { message: "Google sign-in error: $err_name" }
+        }
+
+        let html = "<!doctype html><html><body style='font-family:-apple-system,sans-serif;background:#0b0d13;color:#f4f6fb;display:grid;place-items:center;height:100vh;margin:0'><div style='text-align:center'><h1>Connected to Nimbus</h1><p style='color:#8b95b0'>You can close this tab and return to the app.</p></div></body></html>"
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.len()}\r\nConnection: close\r\n\r\n$html"
+        let _ = std.sys.Net.send(client, std.bytes.of_str(resp).view_of()) catch { _ => () }
+        std.sys.Net.close_quiet(move client)
+
+        if extract_oauth_code(first_line) is .Some(code) {
+            return code
+        }
+        fail GDriveError { message: "No OAuth code received on callback" }
+    }
+}

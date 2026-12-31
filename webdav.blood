@@ -1,0 +1,303 @@
+namespace nimbus
+
+pub struct DavResponse {
+    pub status: str
+    pub content_type: str
+    pub body: Vec<u8>
+    pub extra_headers: str = ""
+}
+
+priv fn xml_esc(s: str) -> str {
+    let a = s.replace("&", "&amp;")
+    let b = a.replace("<", "&lt;")
+    let c = b.replace(">", "&gt;")
+    c.replace("\"", "&quot;")
+}
+
+priv fn url_encode_path(seg: str) -> str {
+    seg.replace(" ", "%20")
+}
+
+priv fn append_dir_prop(mut out: str, href: str, display_name: str) {
+    out.push("<D:response><D:href>")
+    out.push(xml_esc(href))
+    out.push("</D:href><D:propstat><D:prop><D:displayname>")
+    out.push(xml_esc(display_name))
+    out.push("</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+}
+
+priv fn append_file_prop(mut out: str, href: str, item: FileItem) {
+    let sz: u64 = if item.size_bytes > 0 { item.size_bytes.to_u64() } else { 0 }
+    out.push("<D:response><D:href>")
+    out.push(xml_esc(href))
+    out.push("</D:href><D:propstat><D:prop><D:displayname>")
+    out.push(xml_esc(item.name))
+    out.push("</D:displayname><D:resourcetype/><D:getcontentlength>")
+    out.push("$sz")
+    out.push("</D:getcontentlength><D:getcontenttype>")
+    out.push(xml_esc(item.mime))
+    out.push("</D:getcontenttype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+}
+
+pub fn build_propfind_xml(mut db: bsqlite.Database, raw_path: str, depth: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(entry) = resolve_dav_path(mut db, raw_path) else { return .None }
+    let include_children = depth != "0"
+    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">"
+    match move entry {
+        .RootDir => {
+            append_dir_prop(mut xml, "/", "Nimbus")
+            if include_children {
+                append_dir_prop(mut xml, "/Local%20Vault/", "Local Vault")
+                append_dir_prop(mut xml, "/Telegram/", "Telegram")
+                append_dir_prop(mut xml, "/Google%20Drive/", "Google Drive")
+            }
+        }
+        .ProviderDir { provider, name } => {
+            let base = "/${url_encode_path(name)}/"
+            append_dir_prop(mut xml, base, name)
+            if include_children {
+                let folders = list_folders(mut db, provider, 0)
+                for f in folders {
+                    append_dir_prop(mut xml, "$base${url_encode_path(f.name)}/", f.name)
+                }
+                let files = list_files(mut db, provider, 0)
+                for fi in files {
+                    append_file_prop(mut xml, "$base${url_encode_path(fi.name)}", fi)
+                }
+            }
+        }
+        .Folder { item } => {
+            let base = if raw_path.ends_with("/") { raw_path.clone() } else { "$raw_path/" }
+            append_dir_prop(mut xml, base, item.name)
+            if include_children {
+                let prov: Provider = match item.provider {
+                    "telegram" => .Telegram
+                    "gdrive" => .GDrive
+                    _ => .Local
+                }
+                let folders = list_folders(mut db, prov, item.id)
+                for f in folders {
+                    append_dir_prop(mut xml, "$base${url_encode_path(f.name)}/", f.name)
+                }
+                let files = list_files(mut db, prov, item.id)
+                for fi in files {
+                    append_file_prop(mut xml, "$base${url_encode_path(fi.name)}", fi)
+                }
+            }
+        }
+        .File { item } => {
+            append_file_prop(mut xml, raw_path, item)
+        }
+    }
+    xml.push("</D:multistatus>")
+    .Some(xml)
+}
+
+pub fn handle_webdav_request(
+    mut db: bsqlite.Database,
+    vault_dir: str,
+    method: str,
+    raw_path: str,
+    depth: str,
+    body: [u8],
+) -> DavResponse needs { std.sys.Fs } {
+    match method {
+        "OPTIONS" => DavResponse {
+            status: "200 OK"
+            content_type: "text/plain"
+            body: []
+            extra_headers: "DAV: 1, 2\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE\r\nMS-Author-Via: DAV\r\n"
+        }
+        "PROPFIND" => {
+            let .Some(xml) = build_propfind_xml(mut db, raw_path, depth) else {
+                return DavResponse { status: "404 Not Found", content_type: "text/plain", body: std.bytes.of_str("Not Found") }
+            }
+            DavResponse {
+                status: "207 Multi-Status"
+                content_type: "application/xml; charset=utf-8"
+                body: std.bytes.of_str(xml)
+            }
+        }
+        "GET" | "HEAD" => {
+            let .Some(entry) = resolve_dav_path(mut db, raw_path) else {
+                return DavResponse { status: "404 Not Found", content_type: "text/plain", body: std.bytes.of_str("Not Found") }
+            }
+            match move entry {
+                .File { item } => {
+                    let data = if !item.local_path.is_empty() {
+                        std.sys.Fs.read(item.local_path) catch { std.sys.IoError { .. } => [] }
+                    } else {
+                        []
+                    }
+                    DavResponse {
+                        status: "200 OK"
+                        content_type: item.mime
+                        body: if method == "HEAD" { [] } else { move data }
+                    }
+                }
+                _ => DavResponse {
+                    status: "200 OK"
+                    content_type: "text/plain"
+                    body: if method == "HEAD" { [] } else { std.bytes.of_str("Nimbus WebDAV collection") }
+                }
+            }
+        }
+        "MKCOL" => {
+            let .Some((prov, parent_id, name)) = resolve_dav_parent(mut db, raw_path) else {
+                return DavResponse { status: "409 Conflict", content_type: "text/plain", body: std.bytes.of_str("Invalid parent") }
+            }
+            let _ = create_folder(mut db, provider_key(prov), parent_id, name, "") catch {
+                _ => {
+                    return DavResponse { status: "500 Internal Server Error", content_type: "text/plain", body: std.bytes.of_str("DB error") }
+                }
+            }
+            DavResponse { status: "201 Created", content_type: "text/plain", body: [] }
+        }
+        "PUT" => {
+            let .Some((prov, parent_id, name)) = resolve_dav_parent(mut db, raw_path) else {
+                return DavResponse { status: "409 Conflict", content_type: "text/plain", body: std.bytes.of_str("Invalid parent") }
+            }
+            let clean = sanitize_name(name)
+            std.sys.Fs.make_dir_all(vault_dir) catch { std.sys.IoError { .. } => {} }
+            let local_path = std.path.join(vault_dir, clean)
+            std.sys.Fs.write(local_path, body.to_vec()) catch {
+                std.sys.IoError { .. } => {
+                    return DavResponse { status: "500 Internal Server Error", content_type: "text/plain", body: std.bytes.of_str("Write failed") }
+                }
+            }
+            let _ = insert_file(
+                mut db,
+                FileItem {
+                    id: 0
+                    provider: provider_key(prov)
+                    folder_id: parent_id
+                    remote_id: ""
+                    remote_chat_id: 0
+                    remote_msg_id: 0
+                    name: clean
+                    mime: detect_mime(clean)
+                    size_bytes: body.len().to_i64()
+                    local_path
+                    starred: false
+                    updated_at: "2026-12-31"
+                },
+            ) catch {
+                _ => {
+                    return DavResponse { status: "500 Internal Server Error", content_type: "text/plain", body: std.bytes.of_str("DB insert failed") }
+                }
+            }
+            DavResponse { status: "201 Created", content_type: "text/plain", body: [] }
+        }
+        "DELETE" => {
+            let .Some(entry) = resolve_dav_path(mut db, raw_path) else {
+                return DavResponse { status: "404 Not Found", content_type: "text/plain", body: std.bytes.of_str("Not Found") }
+            }
+            match move entry {
+                .File { item } => { let _ = delete_file(mut db, item.id) }
+                .Folder { item } => { let _ = delete_folder(mut db, item.id) }
+                _ => return DavResponse { status: "403 Forbidden", content_type: "text/plain", body: [] }
+            }
+            DavResponse { status: "204 No Content", content_type: "text/plain", body: [] }
+        }
+        _ => DavResponse { status: "405 Method Not Allowed", content_type: "text/plain", body: [] }
+    }
+}
+
+priv fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4 {
+        return .None
+    }
+    for i in 0..(buf.len() - 3) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn header_value(headers: str, target_lower: str) -> str {
+    for line in headers.lines() {
+        let colon = line.find(":") catch { std.NotFound => continue }
+        let k = std.text.ascii_lower_str(line[..colon].trim())
+        if k == target_lower {
+            return line[(colon + 1)..].trim().clone()
+        }
+    }
+    ""
+}
+
+pub fn serve_webdav_loop(
+    db_path: str,
+    vault_dir: str,
+    port: u16,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    evt_tx: std.sync.Sink<WorkerEvent>,
+) needs { std.sys.Net, std.sys.Fs, std.tasks.Tasks } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch {
+        std.sys.IoError { .. } => {
+            let _ = evt_tx.try_send(.Toast { text: "WebDAV failed to bind port $port", is_error: true })
+            let _ = evt_tx.try_send(.WebDavState { running: false, url: "http://127.0.0.1:$port" })
+            return
+        }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = evt_tx.try_send(.WebDavState { running: true, url: "http://127.0.0.1:$port" })
+    let _ = evt_tx.try_send(.Toast { text: "WebDAV drive ready at http://127.0.0.1:$port", is_error: false })
+
+    let _ = std.sys.Net.set_nonblocking(listener, true) catch { std.sys.IoError { .. } => () }
+    loop {
+        if (stop_flag.with { a => a.load(.Acquire) }) {
+            break
+        }
+        let acc_res = try std.sys.Net.accept_nonblocking(listener)
+        let client = match move acc_res {
+            .Ok(fd) => move fd
+            .Err(std.sys.IoError { kind, .. }) => {
+                if kind is .WouldBlock {
+                    std.tasks.sleep(std.time.millis(80)) catch {
+                        std.tasks.Cancelled => break
+                    }
+                    continue
+                }
+                break
+            }
+        }
+        let _ = std.sys.Net.set_nonblocking(client, false) catch { _ => () }
+        let req_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192)
+        let _ = std.sys.Net.recv_upto(client, mut req_buf, 65_536) catch { std.sys.IoError { .. } => 0 }
+        let slice = req_buf.view_of()
+        let hdr_end = find_header_end(slice) ?? slice.len()
+        let hdr_text = std.text.from_utf8_lossy(slice[..hdr_end])
+        let body_start = if hdr_end + 4 <= slice.len() { hdr_end + 4 } else { slice.len() }
+        let body_slice = slice[body_start..]
+        let lines = hdr_text.lines()
+        let req_line = if lines.len() > 0 { lines[0].clone() } else { "" }
+        let parts = req_line.split(" ")
+        let method = if parts.len() >= 1 { parts[0].clone() } else { "GET" }
+        let path = if parts.len() >= 2 { parts[1].clone() } else { "/" }
+        let depth = header_value(hdr_text, "depth")
+
+        let db = bsqlite.Database.open_rw(db_path) catch {
+            _ => {
+                let err_resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                let _ = std.sys.Net.send(client, std.bytes.of_str(err_resp).view_of()) catch { std.sys.IoError { .. } => () }
+                std.sys.Net.close_quiet(move client)
+                continue
+            }
+        }
+        let dav_res = handle_webdav_request(mut db, vault_dir, method, path, depth, body_slice)
+        bsqlite.Database.close(move db)
+
+        let head = "HTTP/1.1 ${dav_res.status}\r\nContent-Type: ${dav_res.content_type}\r\nContent-Length: ${dav_res.body.len()}\r\n${dav_res.extra_headers}Connection: close\r\n\r\n"
+        let _ = std.sys.Net.send(client, std.bytes.of_str(head).view_of()) catch { std.sys.IoError { .. } => () }
+        if !dav_res.body.is_empty() {
+            let _ = std.sys.Net.send(client, dav_res.body.view_of()) catch { std.sys.IoError { .. } => () }
+        }
+        std.sys.Net.close_quiet(move client)
+        if method == "PUT" || method == "MKCOL" || method == "DELETE" {
+            let _ = evt_tx.try_send(.NeedsReload)
+        }
+    }
+    let _ = evt_tx.try_send(.WebDavState { running: false, url: "http://127.0.0.1:$port" })
+}

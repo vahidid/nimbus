@@ -1,0 +1,185 @@
+namespace nimbus
+
+priv fn fit_thumb(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        return (1, 1)
+    }
+    let scale_w = max_w.to_f64() / src_w.to_f64()
+    let scale_h = max_h.to_f64() / src_h.to_f64()
+    let scale = if scale_w < scale_h { scale_w } else { scale_h }
+    if scale >= 1.0 {
+        return (src_w, src_h)
+    }
+    let w = (src_w.to_f64() * scale).to_u32()
+    let h = (src_h.to_f64() * scale).to_u32()
+    (if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h })
+}
+
+priv fn upper_ext_label(name: str) -> str {
+    let ext = lower_ext(name)
+    match ext {
+        "png" => "PNG"
+        "jpg" | "jpeg" => "JPEG"
+        "webp" => "WEBP"
+        "gif" => "GIF"
+        "bmp" => "BMP"
+        "qoi" => "QOI"
+        "tif" | "tiff" => "TIFF"
+        _ => "IMG"
+    }
+}
+
+pub fn build_preview(file: FileItem) -> DecodedPreview needs { std.sys.Fs } {
+    if file.local_path.is_empty() {
+        return .Binary {
+            file_id: file.id
+            detail: "Remote file (${format_bytes(if file.size_bytes > 0 { file.size_bytes.to_u64() } else { 0 })}) — click Download or Open to fetch."
+        }
+    }
+    let exists = std.sys.Fs.exists(file.local_path) ?? false
+    if !exists {
+        return .Binary {
+            file_id: file.id
+            detail: "Cached file not found on disk yet."
+        }
+    }
+    let bytes = std.sys.Fs.read(file.local_path) catch {
+        std.sys.IoError { .. } => {
+            return .Binary {
+                file_id: file.id
+                detail: "Could not read file for preview."
+            }
+        }
+    }
+
+    if is_image_ext(file.name) {
+        let src = image.decode(bytes.view_of(), image.Caps.default()) catch {
+            err => {
+                return .Binary {
+                    file_id: file.id
+                    detail: "Image decode failed ($err)."
+                }
+            }
+        }
+        let orig_w = src.w
+        let orig_h = src.h
+        let (tw, th) = fit_thumb(orig_w, orig_h, MAX_THUMB_W, MAX_THUMB_H)
+        let final_img = if tw == orig_w && th == orig_h {
+            move src
+        } else {
+            image.resample(src, tw, th, .Bilinear) catch {
+                _ => move src
+            }
+        }
+        return .Rgba {
+            file_id: file.id
+            width: final_img.w.to_u64()
+            height: final_img.h.to_u64()
+            format_label: "${upper_ext_label(file.name)} • ${orig_w}×${orig_h}"
+            pixels: final_img.pixels
+        }
+    }
+
+    if lower_ext(file.name) == "pdf" {
+        let doc = pdf.parse_doc(bytes.view_of()) catch {
+            err => {
+                return .Binary {
+                    file_id: file.id
+                    detail: "PDF preview unavailable ($err). Use QuickLook."
+                }
+            }
+        }
+        let pages = pdf.collect_pages(bytes.view_of(), mut doc) catch {
+            _ => []
+        }
+        let page_count = pages.len()
+        let out_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+        pdf.extract_all_text_with_limits(bytes.view_of(), mut doc, pages.view_of(), mut out_buf, 1_048_576, 4096) catch {
+            _ => {}
+        }
+        let excerpt = std.text.from_utf8_lossy(out_buf.view_of())
+        return .Pdf {
+            file_id: file.id
+            pages: page_count
+            excerpt: if excerpt.trim().is_empty() { "Scanned or image-based PDF. Click QuickLook to view pages." } else { excerpt }
+        }
+    }
+
+    if is_text_ext(file.name) {
+        let cap = if bytes.len() < MAX_TEXT_PREVIEW { bytes.len() } else { MAX_TEXT_PREVIEW }
+        let slice = bytes.view_of()[..cap]
+        let body = std.text.from_utf8_lossy(slice)
+        let title = if bytes.len() > MAX_TEXT_PREVIEW {
+            "${file.name} (first ${format_bytes(MAX_TEXT_PREVIEW)})"
+        } else {
+            file.name.clone()
+        }
+        return .Text {
+            file_id: file.id
+            title
+            body
+            is_code: is_code_ext(file.name)
+        }
+    }
+
+    .Binary {
+        file_id: file.id
+        detail: "${file.mime} • ${format_bytes(if file.size_bytes > 0 { file.size_bytes.to_u64() } else { bytes.len() })}\nClick QuickLook to preview with macOS."
+    }
+}
+
+pub fn open_quicklook(path: str) -> bool needs { std.sys.Process } {
+    if path.is_empty() {
+        return false
+    }
+    let cmd = std.sys.Command {
+        program: "open"
+        args: [path.clone()]
+        cwd: ""
+        stdout: .Null
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return false
+        std.sys.Nonzero { .. } => return false
+    }
+    true
+}
+
+pub fn load_brand_logo(path: str) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(path) ?? false
+    if !exists {
+        return .None
+    }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let src = image.decode(bytes.view_of(), image.Caps.default()) catch {
+        _ => return .None
+    }
+    let final_img = if src.w == 96 && src.h == 96 {
+        move src
+    } else {
+        image.resample(src, 96, 96, .Bilinear) catch {
+            _ => move src
+        }
+    }
+    .Some((final_img.w.to_u64(), final_img.h.to_u64(), final_img.pixels))
+}
+
+pub fn open_in_finder(url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "open"
+        args: [url.clone()]
+        cwd: ""
+        stdout: .Null
+        stderr: .Null
+        timeout_ns: 0
+    }
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return false
+        std.sys.Nonzero { .. } => return false
+    }
+    true
+}
