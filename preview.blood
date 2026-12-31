@@ -163,6 +163,227 @@ pub fn open_quicklook(path: str) -> bool needs { std.sys.Process } {
     open_external(path)
 }
 
+priv fn escape_single_quote(s: str) -> str {
+    s.replace("'", "")
+}
+
+priv fn escape_double_quote(s: str) -> str {
+    s.replace("\"", "").replace("\\", "")
+}
+
+pub fn pick_files_native() -> Vec<str> needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            let script = std.sys.Command {
+                program: "osascript"
+                args: [
+                    "-e", "set picked to choose file with prompt \"Upload to Nimbus 2000\" with multiple selections allowed",
+                    "-e", "set out to \"\"",
+                    "-e", "repeat with f in picked",
+                    "-e", "set out to out & POSIX path of f & linefeed",
+                    "-e", "end repeat",
+                    "-e", "return out",
+                ]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(script)
+            if res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if !trimmed.is_empty() {
+                        items.push(trimmed.clone())
+                    }
+                }
+                return items
+            }
+            []
+        }
+        .Linux => {
+            pick_files_linux_fallback()
+        }
+        .Windows => {
+            let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Upload to Nimbus 2000'; $$d.Multiselect = $$true; if ($$d.ShowDialog() -eq 'OK') { $$d.FileNames -join \"`n\" }"
+            let cmd = std.sys.Command {
+                program: "powershell.exe"
+                args: ["-NoProfile", "-STA", "-Command", ps_cmd]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if !trimmed.is_empty() {
+                        items.push(trimmed.clone())
+                    }
+                }
+                return items
+            }
+            []
+        }
+        .Wasm => []
+    }
+}
+
+pub fn save_file_native(default_name: str) -> Option<str> needs { std.sys.Process } {
+    let clean_name = sanitize_name(default_name)
+    match std.os.target() {
+        .MacOs => {
+            let safe = escape_double_quote(clean_name)
+            let script = std.sys.Command {
+                program: "osascript"
+                args: [
+                    "-e", "POSIX path of (choose file name with prompt \"Save Copy\" default name \"$safe\")",
+                ]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(script)
+            if res is .Some(out) {
+                let trimmed = out.stdout.trim()
+                if !trimmed.is_empty() {
+                    return .Some(trimmed.clone())
+                }
+            }
+            .None
+        }
+        .Linux => {
+            save_file_linux_fallback(clean_name)
+        }
+        .Windows => {
+            let safe = escape_single_quote(clean_name)
+            let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.SaveFileDialog; $$d.Title = 'Save Copy'; $$d.FileName = '$safe'; if ($$d.ShowDialog() -eq 'OK') { $$d.FileName }"
+            let cmd = std.sys.Command {
+                program: "powershell.exe"
+                args: ["-NoProfile", "-STA", "-Command", ps_cmd]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if res is .Some(out) {
+                let trimmed = out.stdout.trim()
+                if !trimmed.is_empty() {
+                    return .Some(trimmed.clone())
+                }
+            }
+            .None
+        }
+        .Wasm => .None
+    }
+}
+
+pub fn clipboard_read_files_native() -> Vec<str> needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            let script = std.sys.Command {
+                program: "osascript"
+                args: [
+                    "-e", "try",
+                    "-e", "set p to the clipboard as «class furl»",
+                    "-e", "return POSIX path of p",
+                    "-e", "on error",
+                    "-e", "return \"\"",
+                    "-e", "end try",
+                ]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(script)
+            if res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if !trimmed.is_empty() {
+                        items.push(trimmed.clone())
+                    }
+                }
+                return items
+            }
+            []
+        }
+        .Linux => {
+            let wl = std.sys.Command {
+                program: "wl-paste"
+                args: ["--type", "text/uri-list"]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let wl_res: Option<std.sys.Output> = try std.sys.Process.run(wl)
+            if wl_res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if trimmed.starts_with("file://") {
+                        items.push(percent_decode(trimmed[7..].clone()))
+                    }
+                }
+                if !items.is_empty() {
+                    return items
+                }
+            }
+            let xc = std.sys.Command {
+                program: "xclip"
+                args: ["-selection", "clipboard", "-o", "-t", "text/uri-list"]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let xc_res: Option<std.sys.Output> = try std.sys.Process.run(xc)
+            if xc_res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if trimmed.starts_with("file://") {
+                        items.push(percent_decode(trimmed[7..].clone()))
+                    }
+                }
+                return items
+            }
+            []
+        }
+        .Windows => {
+            let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetFileDropList() -join \"`n\""
+            let cmd = std.sys.Command {
+                program: "powershell.exe"
+                args: ["-NoProfile", "-STA", "-Command", ps_cmd]
+                cwd: ""
+                stdout: .Capture
+                stderr: .Null
+                timeout_ns: 0
+            }
+            let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if res is .Some(out) {
+                let items: Vec<str> = []
+                for line in out.stdout.lines() {
+                    let trimmed = line.trim()
+                    if !trimmed.is_empty() {
+                        items.push(trimmed.clone())
+                    }
+                }
+                return items
+            }
+            []
+        }
+        .Wasm => []
+    }
+}
+
 pub fn pick_files_linux_fallback() -> Vec<str> needs { std.sys.Process } {
     let z = std.sys.Command {
         program: "zenity"

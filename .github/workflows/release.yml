@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version without leading v (e.g. 0.1.0)"
         required: true
-        default: "0.1.0"
+        default: "0.2.1"
         type: string
 
 permissions:
@@ -167,6 +167,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          where.exe clang
           blood --version
           blood check
           blood build -o .\nimbus.exe
@@ -187,7 +188,6 @@ jobs:
     needs: meta
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 

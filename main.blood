@@ -1164,7 +1164,6 @@ pub fn main() -> u8 {
         tls.awslc.Sys,
         tls.awslc.Live,
         http.Client.Live,
-        ui.desktop.Host.Live,
         TdSys,
         TdTransport.Live,
         ui.WindowHost,
@@ -1380,10 +1379,7 @@ pub fn main() -> u8 {
                                             }
                                         }
                                         .OpenUrl { url } => {
-                                            let opened = try ui.desktop.open_url(url)
-                                            if opened is .Err(_) {
-                                                let _ = open_external(url)
-                                            }
+                                            let _ = open_external(url)
                                         }
                                         .CloseModal => {
                                             st.modal = .None
@@ -1461,19 +1457,7 @@ pub fn main() -> u8 {
                             })
                         }
                         .UploadFiles => {
-                            let picked_res = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
-                                title: .Some("Upload to Nimbus")
-                                prompt: .Some("Upload")
-                                allows_multiple: true
-                            })
-                            let paths: Vec<str> = match move picked_res {
-                                .Ok(.Some(ps)) => ps.clone()
-                                .Ok(.None) => []
-                                .Err(ui.desktop.Error.Unsupported) => {
-                                    if std.os.target() is .Linux { pick_files_linux_fallback() } else { [] }
-                                }
-                                .Err(_) => []
-                            }
+                            let paths = pick_files_native()
                             if !paths.is_empty() {
                                 let _ = cmd_tx.try_send(.ImportFiles {
                                     provider: upload_target_provider(st.provider)
@@ -1483,7 +1467,7 @@ pub fn main() -> u8 {
                             }
                         }
                         .PasteClipboard => {
-                            let paths = ui.desktop.clipboard_read_files() catch { _ => [] }
+                            let paths = clipboard_read_files_native()
                             if !paths.is_empty() {
                                 let _ = cmd_tx.try_send(.ImportFiles {
                                     provider: upload_target_provider(st.provider)
@@ -1491,7 +1475,7 @@ pub fn main() -> u8 {
                                     paths
                                 })
                             } else {
-                                st.toast = .Some(ToastMsg { text: "Copy files in Finder first, then press Cmd+V", is_error: false, ttl_ticks: 45 })
+                                st.toast = .Some(ToastMsg { text: "Copy files in your file manager first, then press Paste", is_error: false, ttl_ticks: 45 })
                             }
                         }
                         .SubmitModal => {
@@ -1541,18 +1525,7 @@ pub fn main() -> u8 {
                         }
                         .SaveSelectedAs => {
                             if find_selected_file(st) is .Some(f) {
-                                let dest_res = try ui.desktop.save_file(ui.desktop.SaveFileOptions {
-                                    title: .Some("Save Copy")
-                                    default_name: .Some(f.name.clone())
-                                })
-                                let dest: Option<str> = match move dest_res {
-                                    .Ok(.Some(s)) => .Some(s.clone())
-                                    .Ok(.None) => .None
-                                    .Err(ui.desktop.Error.Unsupported) => {
-                                        if std.os.target() is .Linux { save_file_linux_fallback(f.name) } else { .None }
-                                    }
-                                    .Err(_) => .None
-                                }
+                                let dest = save_file_native(f.name)
                                 if move dest is .Some(d) {
                                     let _ = cmd_tx.try_send(.ExportFile { file_id: f.id, dest_path: d })
                                 }

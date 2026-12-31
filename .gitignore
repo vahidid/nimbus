@@ -22,4 +22,3 @@ android/staged_android/
 android/mac/
 android/ui_*.h
 android/.blood/
-android/package.lock

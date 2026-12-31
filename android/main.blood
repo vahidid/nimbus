@@ -12,14 +12,12 @@ pub enum Tab {
 pub enum Msg {
     SelectTab(Tab)
     ToggleTheme
-    SearchChanged(str)
     Refresh
 }
 
 pub struct MobileState {
     pub tab: Tab = .All
     pub dark: bool = true
-    pub search: str = ""
     pub status: str = "Ready • Nimbus 2000 Mobile Vault"
 }
 
@@ -181,9 +179,6 @@ priv fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) ->
         .ToggleTheme => {
             s.dark = !s.dark
         }
-        .SearchChanged(q) => {
-            s.search = q.clone()
-        }
         .Refresh => {
             s.status = "Refreshed ${tab_label(s.tab)}"
         }
@@ -192,14 +187,12 @@ priv fn on_mobile(mut s: MobileState, move msg: Msg, move cmds: ui.Cmds<Msg>) ->
 }
 
 priv struct HostSlot {
-    pub active: bool = false
     pub surface: ui.android.Surface<Msg>
     pub state: MobileState
 }
 
 priv fn new_slot() -> HostSlot {
     HostSlot {
-        active: true
         surface: ui.android.Surface.new<Msg>(256u64, .Dark)
         state: MobileState {}
     }
@@ -208,17 +201,12 @@ priv fn new_slot() -> HostSlot {
 @export("blood_android_open")
 pub fn android_open(snapshot: [u8]) -> u64 {
     let _ = snapshot
-    let slot = Box.new(new_slot())
-    let raw = std.mem.into_raw<HostSlot>(move slot)
-    raw
+    std.hot.box_new<HostSlot>(new_slot())
 }
 
 @export("blood_android_close")
 pub fn android_close(handle: u64) -> bool {
-    if handle == 0u64 {
-        return false
-    }
-    true
+    std.hot.try_box_drop<HostSlot>(handle)
 }
 
 @export("blood_android_event")
@@ -231,12 +219,20 @@ pub fn android_event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { ui.WindowHost } {
-    if handle == 0u64 {
-        return 0u32
+) -> u32 {
+    let _ = text
+    let .Some(slot) = std.hot.try_box_take<HostSlot>(handle) else { return 0u32 }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    slot.surface.inner.window.prefer(if reduce_motion { .Instant } else { .Full })
+    ui.android.route_with(mut slot.surface.inner.window, mut slot.state, ev, draw_mobile, on_mobile)
+    let flags = provide { ui.WindowHost } {
+        if kind == ui.engine.EV_TICK || slot.surface.inner.window.wants_frame_now() {
+            slot.surface.frame_with(slot.state, handle, draw_mobile)
+        }
+        slot.surface.requests(0u32, false)
     }
-    let _ = (kind, mods, a, b, now_ns, reduce_motion, text)
-    ui.android.REQ_WANTS_FRAME
+    let _ = std.hot.try_box_put<HostSlot>(handle, move slot)
+    flags
 }
 
 @export("blood_android_snapshot")
@@ -248,4 +244,13 @@ pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
 
 pub fn main() -> u8 {
     0u8
+}
+
+test "Android mobile Nimbus 2000 UI steps cleanly headless" {
+    let s = MobileState {}
+    let w = ui.Scene.open<Msg>(256, 412.0, 915.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_mobile)
+    let _ = on_mobile(mut s, .ToggleTheme, ui.Cmds.new<Msg>())
+    assert !s.dark
 }
